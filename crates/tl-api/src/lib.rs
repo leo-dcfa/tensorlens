@@ -60,7 +60,8 @@ pub enum Site {
     MlpOut,
 }
 
-/// What the engine is and how it is laid out. Constant for the engine's lifetime.
+/// What the engine is and how it is laid out. Constant except `visits`, which follows an active
+/// [`Intervention::LoopPasses`]: a request's traces index the schedule in force when it started.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub name: String,

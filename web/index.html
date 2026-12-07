@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tensorlens</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>tensorlens</h1>
+  <span id="model-name" class="muted">…</span>
+  <span id="conn" class="pill pill-wait">connecting</span>
+  <button id="key-button" class="ghost" hidden>set API key</button>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="row">
+      <textarea id="prompt" rows="2" spellcheck="false">Explain what a residual stream is, in one sentence.</textarea>
+    </div>
+    <div class="row controls">
+      <label>max tokens <input id="max-tokens" type="number" min="1" max="512" value="24"></label>
+      <label class="check"><input id="raw-mode" type="checkbox"> raw completion</label>
+      <button id="generate" class="primary">Generate</button>
+      <button id="stop" disabled>Stop</button>
+      <span id="status" class="muted"></span>
+    </div>
+    <pre id="answer" class="answer" aria-live="polite"></pre>
+  </section>
+
+  <section class="panel">
+    <div class="row controls">
+      <strong>token flow</strong>
+      <label>colour
+        <select id="colour-mode">
+          <option value="resid">residual norm</option>
+          <option value="attn">attention norm</option>
+          <option value="mlp">mlp norm</option>
+          <option value="agreement">lens agrees with the final answer</option>
+          <option value="intervened">intervened</option>
+        </select>
+      </label>
+      <label>scale
+        <select id="norm-scale">
+          <option value="auto">auto</option>
+          <option value="fixed">absolute</option>
+        </select>
+      </label>
+      <span class="muted">hover a cell for detail, click to pin it</span>
+    </div>
+    <div id="flow-wrap" class="canvas-wrap">
+      <canvas id="flow"></canvas>
+      <div id="tooltip" class="tooltip" hidden></div>
+    </div>
+  </section>
+
+  <div class="grid-2">
+    <section class="panel">
+      <div class="row">
+        <strong>cell detail</strong>
+        <span id="cell-title" class="muted">nothing selected</span>
+      </div>
+      <div id="cell-detail" class="detail">
+        <p class="muted">Click a cell in the token flow to see the lens, the routed experts and the activation.</p>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="row">
+        <strong>experts</strong>
+        <span class="muted">routings in the current request; click a cell to ablate that expert</span>
+      </div>
+      <div class="canvas-wrap small" id="experts-wrap">
+        <canvas id="experts"></canvas>
+        <div id="expert-tooltip" class="tooltip" hidden></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="grid-2">
+    <section class="panel">
+      <div class="row">
+        <strong>interventions</strong>
+        <button id="clear-interventions" class="ghost">clear all</button>
+      </div>
+      <ul id="intervention-list" class="list"></ul>
+
+      <div class="forms">
+        <form id="form-scale-sublayer">
+          <span class="form-title">scale sublayer</span>
+          <select data-layers id="ss-layer" aria-label="layer"></select>
+          <select id="ss-site" aria-label="site">
+            <option value="attn_out">attn_out</option>
+            <option value="mlp_out">mlp_out</option>
+          </select>
+          <input id="ss-factor" type="number" step="0.1" value="0" aria-label="factor">
+          <button type="submit">add</button>
+        </form>
+
+        <form id="form-scale-dim">
+          <span class="form-title">scale dim</span>
+          <select data-layers id="sd-layer" aria-label="layer"></select>
+          <select id="sd-site" aria-label="site">
+            <option value="resid_pre">resid_pre</option>
+            <option value="attn_out">attn_out</option>
+            <option value="mlp_out">mlp_out</option>
+          </select>
+          <input id="sd-dim" type="number" min="0" value="0" aria-label="dim" class="narrow">
+          <input id="sd-factor" type="number" step="0.1" value="0" aria-label="factor" class="narrow">
+          <button type="submit">add</button>
+        </form>
+
+        <form id="form-steer">
+          <span class="form-title">steer towards token</span>
+          <select data-layers id="st-layer" aria-label="layer"></select>
+          <select id="st-site" aria-label="site">
+            <option value="resid_pre">resid_pre</option>
+            <option value="attn_out">attn_out</option>
+            <option value="mlp_out">mlp_out</option>
+          </select>
+          <input id="st-text" type="text" placeholder="word" aria-label="token text" class="narrow">
+          <input id="st-scale" type="number" step="0.5" value="4" aria-label="scale" class="narrow">
+          <button type="submit">add</button>
+        </form>
+
+        <form id="form-loop">
+          <span class="form-title">loop passes</span>
+          <select id="loop-passes" aria-label="passes">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3" selected>3</option>
+          </select>
+          <button type="submit">add</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="row"><strong>kernels</strong></div>
+      <table class="table" id="kernel-table">
+        <thead><tr><th>op</th><th>implementation</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="row spaced"><strong>weights</strong><span id="tensor-stats" class="muted"></span></div>
+      <div class="scroll">
+        <table class="table" id="tensor-table">
+          <thead><tr><th>name</th><th>shape</th><th>format</th><th class="right">bytes</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>

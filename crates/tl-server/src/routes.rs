@@ -1,0 +1,351 @@
+//! The lens routes, the model routes and the embedded dashboard.
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use futures::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::Duration;
+use tl_api::{
+    ActiveIntervention, Intervention, KernelSlot, Site, TensorInfo, TensorStats, TokenInfo,
+};
+use tokio_stream::wrappers::BroadcastStream;
+
+const INDEX_HTML: &str = include_str!("../../../web/index.html");
+const APP_JS: &str = include_str!("../../../web/app.js");
+const STYLE_CSS: &str = include_str!("../../../web/style.css");
+
+// ---------------------------------------------------------------------------------------------
+// Health, models, info
+// ---------------------------------------------------------------------------------------------
+
+pub(crate) async fn healthz() -> Json<Value> {
+    Json(json!({ "status": "ok" }))
+}
+
+/// Every unknown path answers with the same JSON error shape as everything else.
+pub(crate) async fn not_found() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({
+            "error": {
+                "message": "no such route",
+                "type": "not_found_error",
+            }
+        })),
+    )
+}
+
+pub(crate) async fn models(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "object": "list",
+        "data": [{
+            "id": state.info().name,
+            "object": "model",
+            "created": 0,
+            "owned_by": "tensorlens",
+        }],
+    }))
+}
+
+pub(crate) async fn info(State(state): State<AppState>) -> Json<Value> {
+    // Live, not the startup snapshot: a LoopPasses intervention changes the visit schedule, and a client that
+    // labels rows (the dashboard) must get the schedule the next request will actually run.
+    Json(json!(state.engine().info()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Live feed
+// ---------------------------------------------------------------------------------------------
+
+pub(crate) async fn ws(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| pump(socket, state))
+}
+
+/// Forward every broadcast event as one JSON text frame. A client that falls behind is closed rather than
+/// allowed to hold the engine back; the broadcast channel drops its oldest events, it never blocks a sender.
+async fn pump(socket: WebSocket, state: AppState) {
+    let (mut sink, mut source) = socket.split();
+    let mut events = BroadcastStream::new(state.subscribe());
+    let limit = state.ws_send_timeout();
+    loop {
+        tokio::select! {
+            incoming = source.next() => match incoming {
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            },
+            event = events.next() => match event {
+                Some(Ok(event)) => {
+                    let text = match serde_json::to_string(&event) {
+                        Ok(text) => text,
+                        Err(_) => break,
+                    };
+                    if !send_with_timeout(&mut sink, Message::Text(text.into()), limit).await {
+                        tracing::warn!("dropping a lens websocket client that stopped reading");
+                        break;
+                    }
+                }
+                Some(Err(_)) => {
+                    tracing::warn!("dropping a lens websocket client that cannot keep up");
+                    // The close frame gets the same bound as any other frame: no client may park the pump.
+                    let _ = send_with_timeout(&mut sink, Message::Close(None), limit).await;
+                    break;
+                }
+                None => break,
+            },
+        }
+    }
+}
+
+/// Send one frame, but never park the pump on a client that stopped reading.
+async fn send_with_timeout<S, E>(sink: &mut S, message: Message, limit: Duration) -> bool
+where
+    S: futures::Sink<Message, Error = E> + Unpin,
+{
+    matches!(
+        tokio::time::timeout(limit, sink.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Interventions
+// ---------------------------------------------------------------------------------------------
+
+pub(crate) async fn interventions(State(state): State<AppState>) -> Json<Vec<ActiveIntervention>> {
+    Json(state.engine().interventions())
+}
+
+pub(crate) async fn add_intervention(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let intervention: Intervention = serde_json::from_slice(&body)
+        .map_err(|error| ApiError::invalid(format!("invalid intervention: {error}")))?;
+    let id = state.engine().add_intervention(intervention)?;
+    Ok(Json(json!({ "id": id })))
+}
+
+pub(crate) async fn remove_intervention(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let id: u64 = id
+        .parse()
+        .map_err(|_| ApiError::invalid(format!("intervention id {id:?} is not a number")))?;
+    if state.engine().remove_intervention(id) {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found(format!(
+            "no intervention with id {id} is active"
+        )))
+    }
+}
+
+pub(crate) async fn clear_interventions(State(state): State<AppState>) -> StatusCode {
+    state.engine().clear_interventions();
+    StatusCode::NO_CONTENT
+}
+
+// ---------------------------------------------------------------------------------------------
+// Activation
+// ---------------------------------------------------------------------------------------------
+
+pub(crate) async fn activation(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let visit = number::<u16>(&params, "visit")?;
+    let position = number::<u32>(&params, "position")?;
+    let site = parse_site(
+        params
+            .get("site")
+            .map(String::as_str)
+            .unwrap_or("resid_pre"),
+    )?;
+    let values = state.engine().read_activation(visit, site, position)?;
+    let norm = values.iter().map(|value| value * value).sum::<f32>().sqrt();
+    let mut top: Vec<(u32, f32)> = values
+        .iter()
+        .enumerate()
+        .map(|(dim, value)| (dim as u32, *value))
+        .collect();
+    top.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
+    top.truncate(20);
+    let top: Vec<Value> = top
+        .into_iter()
+        .map(|(dim, value)| json!({ "dim": dim, "value": value }))
+        .collect();
+    Ok(Json(json!({
+        "visit": visit,
+        "site": site,
+        "position": position,
+        "norm": norm,
+        "values": values,
+        "top": top,
+    })))
+}
+
+fn number<T: std::str::FromStr>(params: &HashMap<String, String>, name: &str) -> ApiResult<T> {
+    let raw = params
+        .get(name)
+        .ok_or_else(|| ApiError::invalid(format!("missing query parameter {name:?}")))?;
+    raw.parse().map_err(|_| {
+        ApiError::invalid(format!("query parameter {name:?} is not a number: {raw:?}"))
+    })
+}
+
+fn parse_site(raw: &str) -> ApiResult<Site> {
+    serde_json::from_value::<Site>(Value::String(raw.to_string())).map_err(|_| {
+        ApiError::invalid(format!(
+            "unknown site {raw:?}, expected resid_pre, attn_out or mlp_out"
+        ))
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kernels and weights
+// ---------------------------------------------------------------------------------------------
+
+pub(crate) async fn kernels(State(state): State<AppState>) -> Json<Vec<KernelSlot>> {
+    Json(state.engine().kernels())
+}
+
+#[derive(Deserialize)]
+struct SetKernel {
+    op: String,
+    implementation: String,
+}
+
+pub(crate) async fn set_kernel(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<KernelSlot>> {
+    let request: SetKernel = serde_json::from_slice(&body)
+        .map_err(|error| ApiError::invalid(format!("invalid kernel request: {error}")))?;
+    state
+        .engine()
+        .set_kernel(&request.op, &request.implementation)?;
+    state
+        .engine()
+        .kernels()
+        .into_iter()
+        .find(|slot| slot.op == request.op)
+        .map(Json)
+        .ok_or_else(|| ApiError::internal(format!("kernel {:?} vanished", request.op)))
+}
+
+pub(crate) async fn tensors(State(state): State<AppState>) -> Json<Vec<TensorInfo>> {
+    Json(state.engine().tensors())
+}
+
+pub(crate) async fn tensor_stats(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<TensorStats>> {
+    let name = params
+        .get("name")
+        .ok_or_else(|| ApiError::invalid("missing query parameter \"name\""))?;
+    Ok(Json(state.engine().tensor_stats(name)?))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tokenizer
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct TokenizeRequest {
+    text: String,
+}
+
+pub(crate) async fn tokenize(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<Value>> {
+    let request: TokenizeRequest = serde_json::from_slice(&body)
+        .map_err(|error| ApiError::invalid(format!("invalid tokenize request: {error}")))?;
+    let tokens: Vec<TokenInfo> = state.engine().tokenize(&request.text)?;
+    Ok(Json(json!({ "tokens": tokens })))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The dashboard
+// ---------------------------------------------------------------------------------------------
+
+pub(crate) async fn index() -> Response {
+    asset("text/html; charset=utf-8", INDEX_HTML)
+}
+
+pub(crate) async fn app_js() -> Response {
+    asset("application/javascript; charset=utf-8", APP_JS)
+}
+
+pub(crate) async fn style_css() -> Response {
+    asset("text/css; charset=utf-8", STYLE_CSS)
+}
+
+pub(crate) async fn favicon() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+fn asset(content_type: &'static str, body: &'static str) -> Response {
+    ([(header::CONTENT_TYPE, content_type)], body).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// A sink whose buffer is always full: `poll_ready` never completes, like a websocket to a client that
+    /// stopped reading.
+    struct StuckSink;
+
+    impl futures::Sink<Message> for StuckSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn start_send(self: Pin<&mut Self>, _item: Message) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stuck_sink_times_out_instead_of_parking_the_pump() {
+        let mut sink = StuckSink;
+        let started = std::time::Instant::now();
+        let sent =
+            send_with_timeout(&mut sink, Message::Close(None), Duration::from_millis(50)).await;
+        assert!(!sent, "a stuck sink reported success");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the send did not give up in time"
+        );
+    }
+}
