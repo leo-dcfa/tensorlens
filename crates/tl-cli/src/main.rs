@@ -1,11 +1,14 @@
 //! `tensorlens` — the command line front door.
 //!
-//! Today it can serve the mock engine, which is enough to build and exercise the server and the dashboard. The
-//! real engine is wired in by the engine team.
+//! Three verbs: serve the API and the dashboard, generate from a prompt, or inspect the weights.
 
-use clap::{Parser, Subcommand};
+use std::ops::ControlFlow;
 use std::process::ExitCode;
 use std::sync::Arc;
+
+use clap::{Parser, Subcommand};
+use tl_api::{ChatMessage, Engine, GenerateRequest, LensEvent, LensOptions, Sampling};
+use tl_engine::{EngineOptions, InklingEngine};
 use tl_server::{serve, ServerConfig, DEFAULT_HOST, DEFAULT_PORT};
 
 #[derive(Parser)]
@@ -23,6 +26,9 @@ struct Cli {
 enum Command {
     /// Serve the HTTP API, the live lens feed and the dashboard.
     Serve {
+        /// The checkpoint directory of the real engine.
+        #[arg(long)]
+        model: Option<String>,
         /// Serve the deterministic mock engine instead of a real model.
         #[arg(long)]
         mock: bool,
@@ -39,6 +45,41 @@ enum Command {
         /// server from starting.
         #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         api_key: Option<String>,
+        /// Budget of the decoded-expert cache, in GiB (default 24).
+        #[arg(long)]
+        expert_cache_gib: Option<f64>,
+    },
+    /// Generate a continuation and report its speed.
+    Generate {
+        /// The checkpoint directory.
+        #[arg(long)]
+        model: String,
+        /// The prompt. With --chat it is one user turn.
+        prompt: String,
+        /// How many tokens to generate.
+        #[arg(long, default_value_t = 32)]
+        max_tokens: u32,
+        /// Wrap the prompt in the model's chat template.
+        #[arg(long)]
+        chat: bool,
+        /// Sampling temperature (0 is greedy).
+        #[arg(long, default_value_t = 0.0)]
+        temperature: f32,
+        /// Top-k logit lens per visit (0 turns the lens off).
+        #[arg(long, default_value_t = 0)]
+        lens: u8,
+        /// Budget of the decoded-expert cache, in GiB (default 24).
+        #[arg(long)]
+        expert_cache_gib: Option<f64>,
+    },
+    /// List the text-model tensors, or print one tensor's decoded statistics.
+    Inspect {
+        /// The checkpoint directory.
+        #[arg(long)]
+        model: String,
+        /// Print statistics for this tensor instead of the list.
+        #[arg(long)]
+        stats: Option<String>,
     },
 }
 
@@ -46,48 +87,305 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Serve {
+            model,
             mock,
             host,
             port,
             api_key,
-        } => {
-            if !mock {
-                eprintln!("the real engine is not wired in yet");
-                return ExitCode::from(2);
+            expert_cache_gib,
+        } => run_serve(model, mock, host, port, api_key, expert_cache_gib),
+        Command::Generate {
+            model,
+            prompt,
+            max_tokens,
+            chat,
+            temperature,
+            lens,
+            expert_cache_gib,
+        } => run_generate(
+            &model,
+            &prompt,
+            max_tokens,
+            chat,
+            temperature,
+            lens,
+            expert_cache_gib,
+        ),
+        Command::Inspect { model, stats } => run_inspect(&model, stats.as_deref()),
+    }
+}
+
+fn load_engine(model: &str, expert_cache_gib: Option<f64>) -> Result<InklingEngine, String> {
+    eprintln!("loading {model} ...");
+    let started = std::time::Instant::now();
+    let engine = InklingEngine::load(
+        model,
+        EngineOptions {
+            expert_cache_gib,
+            threads: None,
+        },
+    )
+    .map_err(|error| format!("cannot load the engine: {error:#}"))?;
+    eprintln!(
+        "loaded in {:.1}s (expert cache {} GiB)",
+        started.elapsed().as_secs_f32(),
+        engine.model().expert_cache_budget() as f64 / (1024.0 * 1024.0 * 1024.0)
+    );
+    Ok(engine)
+}
+
+fn run_serve(
+    model: Option<String>,
+    mock: bool,
+    host: String,
+    port: u16,
+    api_key: Option<String>,
+    expert_cache_gib: Option<f64>,
+) -> ExitCode {
+    let engine: Arc<dyn Engine> = if mock {
+        Arc::new(tl_server::mock::MockEngine::new())
+    } else {
+        let Some(model) = model else {
+            eprintln!("serving the real engine needs --model DIR (or pass --mock)");
+            return ExitCode::from(2);
+        };
+        let engine = match load_engine(&model, expert_cache_gib) {
+            Ok(engine) => engine,
+            Err(message) => {
+                eprintln!("{message}");
+                return ExitCode::FAILURE;
             }
-            let config = ServerConfig {
-                host,
-                port,
-                api_key: resolve_key(api_key, std::env::var("TENSORLENS_API_KEY").ok()),
-            };
-            let runtime = match tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    eprintln!("cannot start the async runtime: {error}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            runtime.block_on(async move {
-                tracing_subscriber::fmt()
-                    .with_env_filter(
-                        tracing_subscriber::EnvFilter::try_from_default_env()
-                            .unwrap_or_else(|_| "tl_server=info,tensorlens=info".into()),
-                    )
-                    .init();
-                let engine = Arc::new(tl_server::mock::MockEngine::new());
-                let address = config.bind_addr();
-                match serve(engine, config).await {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => {
-                        eprintln!("tensorlens cannot serve on {address}: {error}");
-                        ExitCode::FAILURE
-                    }
-                }
-            })
+        };
+        let info = engine.info();
+        eprintln!(
+            "{} on {} visits, context {}",
+            info.name,
+            info.visits.len(),
+            info.max_context
+        );
+        Arc::new(engine)
+    };
+    let config = ServerConfig {
+        host,
+        port,
+        api_key: resolve_key(api_key, std::env::var("TENSORLENS_API_KEY").ok()),
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("cannot start the async runtime: {error}");
+            return ExitCode::FAILURE;
         }
+    };
+    runtime.block_on(async move {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "tl_server=info,tensorlens=info".into()),
+            )
+            .init();
+        let address = config.bind_addr();
+        match serve(engine, config).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("tensorlens cannot serve on {address}: {error}");
+                ExitCode::FAILURE
+            }
+        }
+    })
+}
+
+fn run_generate(
+    model: &str,
+    prompt: &str,
+    max_tokens: u32,
+    chat: bool,
+    temperature: f32,
+    lens: u8,
+    expert_cache_gib: Option<f64>,
+) -> ExitCode {
+    let engine = match load_engine(model, expert_cache_gib) {
+        Ok(engine) => engine,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let text = if chat {
+        let rendered = match engine.render_chat(&[ChatMessage {
+            role: "user".to_string(),
+            content: prompt.to_string(),
+        }]) {
+            Ok(rendered) => rendered,
+            Err(error) => {
+                eprintln!("cannot render the chat template: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        rendered
+    } else {
+        prompt.to_string()
+    };
+    let prompt_tokens = match engine.tokenize(&text) {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            eprintln!("cannot tokenize the prompt: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ids: Vec<u32> = prompt_tokens.iter().map(|token| token.id).collect();
+    let request = GenerateRequest {
+        request_id: "cli".to_string(),
+        prompt: ids,
+        max_new_tokens: max_tokens,
+        sampling: Sampling {
+            temperature,
+            top_p: 1.0,
+            seed: Some(7),
+        },
+        stop_ids: engine.stop_ids(),
+        lens: LensOptions {
+            trace_prompt: false,
+            logit_lens_top_k: lens,
+            next_top_k: 5,
+        },
+    };
+    // Collect the generated tokens and, for the lens table, each visit's top lens candidate at that
+    // position (the lens there predicts the token that follows).
+    let mut lens_rows: Vec<(u32, u32, String, String, Vec<u32>)> = Vec::new();
+    let mut prompt_seconds = 0.0f32;
+    let mut generation_seconds = 0.0f32;
+    let outcome = engine.generate(&request, &mut |event| {
+        match event {
+            LensEvent::RequestEnd {
+                prompt_seconds: read,
+                generation_seconds: generated,
+                ..
+            } => {
+                prompt_seconds = read;
+                generation_seconds = generated;
+            }
+            LensEvent::Token {
+                position,
+                token,
+                visits,
+                phase: tl_api::TokenPhase::Generated,
+                ..
+            } => {
+                let tops: Vec<u32> = visits
+                    .iter()
+                    .map(|trace| {
+                        trace
+                            .lens
+                            .first()
+                            .map(|candidate| candidate.token.id)
+                            .unwrap_or(u32::MAX)
+                    })
+                    .collect();
+                let last_top = visits
+                    .iter()
+                    .rev()
+                    .find_map(|trace| trace.lens.first())
+                    .map(|candidate| candidate.token.text.clone())
+                    .unwrap_or_default();
+                lens_rows.push((position, token.id, token.text.clone(), last_top, tops));
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+    let summary = match outcome {
+        Ok(summary) => summary,
+        Err(error) => {
+            eprintln!("generation failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print!("{}", summary.text);
+    println!();
+    println!();
+    let seconds = generation_seconds.max(1e-6);
+    println!(
+        "{} prompt tokens read in {:.2}s; {} tokens generated in {:.2}s ({:.2} tokens/s)",
+        summary.prompt_tokens,
+        prompt_seconds,
+        summary.generated.len(),
+        generation_seconds,
+        summary.generated.len() as f32 / seconds
+    );
+    println!(
+        "finish: {:?}   ids: {:?}",
+        summary.finish_reason, summary.generated
+    );
+    if lens > 0 {
+        println!();
+        println!("lens: the first visit whose top logit-lens candidate is the token produced next");
+        println!(
+            "{:<8} {:<10} {:<14} {:<12} {:<24}",
+            "position", "token", "next token", "first visit", "last visit top-1"
+        );
+        for (index, (position, id, _text, last_top, tops)) in lens_rows.iter().enumerate() {
+            let produced = lens_rows.get(index + 1).map(|row| row.1);
+            let produced_text = lens_rows
+                .get(index + 1)
+                .map(|row| row.2.clone())
+                .unwrap_or_else(|| "<end>".to_string());
+            let first = produced.and_then(|produced| {
+                tops.iter()
+                    .position(|top| *top == produced)
+                    .map(|visit| visit.to_string())
+            });
+            println!(
+                "{position:<8} {:<10} {:<14} {:<12} {:<24}",
+                id,
+                format!("{produced_text:?}"),
+                first.unwrap_or_else(|| "-".to_string()),
+                format!("{last_top:?}"),
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_inspect(model: &str, stats: Option<&str>) -> ExitCode {
+    let engine = match load_engine(model, None) {
+        Ok(engine) => engine,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(name) = stats {
+        match engine.tensor_stats(name) {
+            Ok(stats) => {
+                println!(
+                    "{name}\n  count {} min {:.6e} max {:.6e} mean {:.6e} rms {:.6e}",
+                    stats.count, stats.min, stats.max, stats.mean, stats.rms
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        }
+    } else {
+        let tensors = engine.tensors();
+        for tensor in &tensors {
+            let shape: Vec<String> = tensor.shape.iter().map(u64::to_string).collect();
+            println!(
+                "{:<58} {:<8} [{}] {:.1} MiB",
+                tensor.name,
+                tensor.format,
+                shape.join(", "),
+                tensor.bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+        println!("{} text-model tensors", tensors.len());
+        ExitCode::SUCCESS
     }
 }
 
@@ -127,6 +425,45 @@ mod tests {
     fn cli_parses_serve_mock() {
         let cli = Cli::try_parse_from(["tensorlens", "serve", "--mock"]);
         assert!(cli.is_ok());
+    }
+
+    #[test]
+    fn cli_parses_the_real_engine_verbs() {
+        let serve = Cli::try_parse_from([
+            "tensorlens",
+            "serve",
+            "--model",
+            "/models/m",
+            "--port",
+            "9000",
+            "--expert-cache-gib",
+            "8",
+        ]);
+        assert!(serve.is_ok());
+        let generate = Cli::try_parse_from([
+            "tensorlens",
+            "generate",
+            "--model",
+            "/models/m",
+            "hello",
+            "--max-tokens",
+            "4",
+            "--chat",
+            "--temperature",
+            "0.7",
+            "--lens",
+            "3",
+        ]);
+        assert!(generate.is_ok());
+        let inspect = Cli::try_parse_from([
+            "tensorlens",
+            "inspect",
+            "--model",
+            "/models/m",
+            "--stats",
+            "model.llm.norm.weight",
+        ]);
+        assert!(inspect.is_ok());
     }
 
     #[test]

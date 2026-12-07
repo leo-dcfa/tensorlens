@@ -1,0 +1,433 @@
+//! Small dense `f32` primitives shared by the forward pass: matrix products, RMS normalisation,
+//! activation functions and softmax.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use matrixmultiply::sgemm;
+use rayon::prelude::*;
+
+/// Which implementation of the `matmul` kernel slot is active.
+///
+/// `0` is the default blocked product (`matrixmultiply` for wide panels, a row-read matvec for narrow
+/// ones), `1` is the plain triple-loop reference used to check it. Both write the same sums in the same
+/// order, so switching the slot changes speed, not values.
+static MATMUL_IMPL: AtomicU8 = AtomicU8::new(0);
+
+/// The names of the available `matmul` kernel implementations, in registry order.
+pub const MATMUL_IMPLEMENTATIONS: [&str; 2] = ["blocked", "reference"];
+
+/// The name of the active `matmul` implementation.
+pub fn matmul_implementation() -> &'static str {
+    MATMUL_IMPLEMENTATIONS[usize::from(MATMUL_IMPL.load(Ordering::Relaxed).min(1))]
+}
+
+/// Select the `matmul` implementation by name. Returns false for an unknown name.
+pub fn set_matmul_implementation(name: &str) -> bool {
+    match MATMUL_IMPLEMENTATIONS
+        .iter()
+        .position(|known| *known == name)
+    {
+        Some(index) => {
+            MATMUL_IMPL.store(index as u8, Ordering::Relaxed);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Panels this narrow (a single row: one token) use the row-read matvec instead of the blocked product.
+///
+/// With one row `matrixmultiply` spends its time packing the weight, while the matvec reads each weight
+/// row once (measured: 0.162 s -> 0.016 s for a 2304 x 200058 product). Wider panels keep the blocked
+/// product, whose tiled reduction is both faster and numerically closer to the reference's own matmul.
+const NARROW_PANEL_ROWS: usize = 1;
+
+/// One dot product, four independent accumulators over four-element groups.
+///
+/// Four partial sums let the compiler vectorise the multiply-adds and hide the latency of a single
+/// dependency chain; the leftovers are added in order. This is the narrow-panel kernel, so its summation
+/// order is what a one-row step produces.
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut acc = [0.0f32; 4];
+    let groups = a.len() / 4;
+    for i in 0..groups {
+        let j = i * 4;
+        acc[0] += a[j] * b[j];
+        acc[1] += a[j + 1] * b[j + 1];
+        acc[2] += a[j + 2] * b[j + 2];
+        acc[3] += a[j + 3] * b[j + 3];
+    }
+    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    for i in groups * 4..a.len() {
+        sum += a[i] * b[i];
+    }
+    sum
+}
+
+/// A row-major dense matrix, `rows` outputs by `cols` inputs.
+#[derive(Debug, Clone)]
+pub struct Mat {
+    /// Number of rows (outputs, for a projection weight).
+    pub rows: usize,
+    /// Number of columns (inputs, for a projection weight).
+    pub cols: usize,
+    /// The values, row major.
+    pub data: Vec<f32>,
+    /// The same values as `bf16` bit patterns, when the tensor was stored in `bf16`.
+    ///
+    /// A one-row product then reads half the bytes; the conversion is exact, so it produces the same
+    /// values as the `f32` copy. Wider panels keep the `f32` copy and the blocked product.
+    pub bf16: Option<Vec<u16>>,
+}
+
+impl Mat {
+    /// Wrap data that is already in row-major layout.
+    pub fn new(rows: usize, cols: usize, data: Vec<f32>) -> Self {
+        assert_eq!(
+            rows * cols,
+            data.len(),
+            "matrix shape does not match its data"
+        );
+        Self {
+            rows,
+            cols,
+            data,
+            bf16: None,
+        }
+    }
+
+    /// The same matrix with a `bf16` copy kept for one-row products.
+    pub fn with_bf16(rows: usize, cols: usize, data: Vec<f32>, bits: Vec<u16>) -> Self {
+        assert_eq!(
+            rows * cols,
+            data.len(),
+            "matrix shape does not match its data"
+        );
+        assert_eq!(bits.len(), data.len(), "the bf16 copy has the wrong length");
+        Self {
+            rows,
+            cols,
+            data,
+            bf16: Some(bits),
+        }
+    }
+
+    /// `x * w^T`: `x` is `rows x cols` row major.
+    ///
+    /// One row uses the stored `bf16` copy when there is one (half the bytes for the same values);
+    /// anything wider uses the `f32` copy and the blocked product.
+    pub fn matmul_nt(&self, x: &[f32], rows: usize) -> Vec<f32> {
+        match (&self.bf16, rows) {
+            (Some(bits), 1) => matmul_nt_bf16(x, 1, self.cols, bits, self.rows),
+            _ => matmul_nt_slice(x, rows, self.cols, &self.data, self.rows),
+        }
+    }
+}
+
+/// `c = a * b` for row-major `a` (`m x k`) and row-major `b` (`k x n`).
+pub fn matmul_nn(a: &[f32], m: usize, k: usize, b: &[f32], n: usize) -> Vec<f32> {
+    let mut c = vec![0.0f32; m * n];
+    if m == 0 || n == 0 || k == 0 {
+        return c;
+    }
+    assert!(a.len() >= m * k && b.len() >= k * n);
+    // SAFETY: every pointer comes from a live slice with the strides and extents passed alongside it,
+    // and the output does not overlap either input.
+    unsafe {
+        sgemm(
+            m,
+            k,
+            n,
+            1.0,
+            a.as_ptr(),
+            k as isize,
+            1,
+            b.as_ptr(),
+            n as isize,
+            1,
+            0.0,
+            c.as_mut_ptr(),
+            n as isize,
+            1,
+        );
+    }
+    c
+}
+
+/// `c = x * w^T`, for `x` (`rows x inner`) and a weight `w` of shape `[out, inner]`.
+pub fn matmul_nt(x: &[f32], rows: usize, inner: usize, w: &Mat) -> Vec<f32> {
+    matmul_nt_slice(x, rows, inner, &w.data, w.rows)
+}
+
+/// `c = x * w^T` for a weight given as a slice rather than a [`Mat`], `[out, inner]` row major.
+///
+/// Each output row is one dot product per input row, summed in ascending order of the inputs. The
+/// narrow-panel path and the triple-loop reference therefore produce the same values; only the blocked
+/// product (used for wide panels) reduces in its own order.
+pub fn matmul_nt_slice(
+    x: &[f32],
+    rows: usize,
+    inner: usize,
+    w_data: &[f32],
+    out: usize,
+) -> Vec<f32> {
+    if rows == 0 || out == 0 || inner == 0 {
+        return vec![0.0f32; rows * out];
+    }
+    assert!(x.len() >= rows * inner && w_data.len() >= out * inner);
+    match MATMUL_IMPL.load(Ordering::Relaxed) {
+        1 => matmul_nt_reference(x, rows, inner, w_data, out),
+        _ if rows <= NARROW_PANEL_ROWS => matmul_nt_rows(x, rows, inner, w_data, out),
+        _ => matmul_nt_blocked(x, rows, inner, w_data, out),
+    }
+}
+
+/// The blocked product, `matrixmultiply`'s `sgemm`.
+fn matmul_nt_blocked(x: &[f32], rows: usize, inner: usize, w_data: &[f32], out: usize) -> Vec<f32> {
+    let mut c = vec![0.0f32; rows * out];
+    // SAFETY: as in `matmul_nn`; `w` is read transposed through its strides.
+    unsafe {
+        sgemm(
+            rows,
+            inner,
+            out,
+            1.0,
+            x.as_ptr(),
+            inner as isize,
+            1,
+            w_data.as_ptr(),
+            1,
+            inner as isize,
+            0.0,
+            c.as_mut_ptr(),
+            out as isize,
+            1,
+        );
+    }
+    c
+}
+
+/// The narrow-panel product: one sequential pass over the weights, one dot per (output, input row).
+///
+/// Outputs are split across threads, so each weight row is read once by one thread. The intermediate is
+/// output-major and transposed at the end (a few thousand moves), which keeps the inner loop a plain
+/// dot product.
+fn matmul_nt_rows(x: &[f32], rows: usize, inner: usize, w_data: &[f32], out: usize) -> Vec<f32> {
+    let mut scratch = vec![0.0f32; out * rows];
+    scratch
+        .par_chunks_mut(rows)
+        .enumerate()
+        .for_each(|(o, cells)| {
+            let weight = &w_data[o * inner..(o + 1) * inner];
+            for (r, cell) in cells.iter_mut().enumerate() {
+                *cell = dot(&x[r * inner..(r + 1) * inner], weight);
+            }
+        });
+    if rows == 1 {
+        return scratch;
+    }
+    let mut c = vec![0.0f32; rows * out];
+    for o in 0..out {
+        for r in 0..rows {
+            c[r * out + o] = scratch[o * rows + r];
+        }
+    }
+    c
+}
+
+/// The plain triple loop, for checking the other two against.
+fn matmul_nt_reference(
+    x: &[f32],
+    rows: usize,
+    inner: usize,
+    w_data: &[f32],
+    out: usize,
+) -> Vec<f32> {
+    let mut c = vec![0.0f32; rows * out];
+    for r in 0..rows {
+        let input = &x[r * inner..(r + 1) * inner];
+        let output = &mut c[r * out..(r + 1) * out];
+        for (o, value) in output.iter_mut().enumerate() {
+            *value = dot(input, &w_data[o * inner..(o + 1) * inner]);
+        }
+    }
+    c
+}
+
+/// One dot product against `bf16` weights held as raw bit patterns, four accumulators deep.
+#[inline]
+fn dot_bf16(a: &[f32], b: &[u16]) -> f32 {
+    let mut acc = [0.0f32; 4];
+    let groups = a.len() / 4;
+    for i in 0..groups {
+        let j = i * 4;
+        acc[0] += a[j] * f32::from_bits(u32::from(b[j]) << 16);
+        acc[1] += a[j + 1] * f32::from_bits(u32::from(b[j + 1]) << 16);
+        acc[2] += a[j + 2] * f32::from_bits(u32::from(b[j + 2]) << 16);
+        acc[3] += a[j + 3] * f32::from_bits(u32::from(b[j + 3]) << 16);
+    }
+    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    for i in groups * 4..a.len() {
+        sum += a[i] * f32::from_bits(u32::from(b[i]) << 16);
+    }
+    sum
+}
+
+/// `c = x * w^T` for a weight stored as `bf16` bit patterns, `[out, inner]` row major.
+///
+/// The expert matrices are held this way: every quantised expert value is exactly representable in
+/// `bf16` (see `quant::decode_nvfp4_bf16`), so the cache is lossless and half the size of `f32`.
+pub fn matmul_nt_bf16(x: &[f32], rows: usize, inner: usize, w: &[u16], out: usize) -> Vec<f32> {
+    if rows == 0 || out == 0 || inner == 0 {
+        return vec![0.0f32; rows * out];
+    }
+    assert!(
+        x.len() >= rows * inner && w.len() >= out * inner,
+        "matmul_nt_bf16: operands are too small"
+    );
+    if rows == 1 {
+        let mut c = vec![0.0f32; out];
+        c.par_chunks_mut(1).enumerate().for_each(|(o, cell)| {
+            cell[0] = dot_bf16(&x[..inner], &w[o * inner..(o + 1) * inner]);
+        });
+        return c;
+    }
+    let mut scratch = vec![0.0f32; out * rows];
+    scratch
+        .par_chunks_mut(rows)
+        .enumerate()
+        .for_each(|(o, cells)| {
+            let weight = &w[o * inner..(o + 1) * inner];
+            for (r, cell) in cells.iter_mut().enumerate() {
+                *cell = dot_bf16(&x[r * inner..(r + 1) * inner], weight);
+            }
+        });
+    let mut c = vec![0.0f32; rows * out];
+    for o in 0..out {
+        for r in 0..rows {
+            c[r * out + o] = scratch[o * rows + r];
+        }
+    }
+    c
+}
+
+/// Root-mean-square normalisation over the last axis, with an optional learned gain.
+///
+/// `x` is `rows x dim` row major; the result has the same shape.
+pub fn rms_norm(x: &[f32], rows: usize, dim: usize, weight: Option<&[f32]>, eps: f32) -> Vec<f32> {
+    let mut out = vec![0.0f32; rows * dim];
+    for row in 0..rows {
+        let src = &x[row * dim..(row + 1) * dim];
+        let mut sum = 0.0f32;
+        for value in src {
+            sum += value * value;
+        }
+        let scale = 1.0 / (sum / dim as f32 + eps).sqrt();
+        let dst = &mut out[row * dim..(row + 1) * dim];
+        match weight {
+            Some(gain) => {
+                for i in 0..dim {
+                    dst[i] = src[i] * scale * gain[i];
+                }
+            }
+            None => {
+                for i in 0..dim {
+                    dst[i] = src[i] * scale;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The logistic sigmoid.
+pub fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+/// In-place softmax over `values`, skipping entries that are negative infinity.
+pub fn softmax_in_place(values: &mut [f32]) {
+    let mut max = f32::NEG_INFINITY;
+    for value in values.iter() {
+        if *value > max {
+            max = *value;
+        }
+    }
+    if !max.is_finite() {
+        // Every entry was masked out; leave zeros so the caller sees a neutral distribution.
+        for value in values.iter_mut() {
+            *value = 0.0;
+        }
+        return;
+    }
+    let mut sum = 0.0f32;
+    for value in values.iter_mut() {
+        let e = (*value - max).exp();
+        *value = e;
+        sum += e;
+    }
+    if sum > 0.0 {
+        for value in values.iter_mut() {
+            *value /= sum;
+        }
+    }
+}
+
+/// The L2 norm of a slice.
+pub fn l2_norm(values: &[f32]) -> f32 {
+    values.iter().map(|v| v * v).sum::<f32>().sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matrix_products_agree() {
+        // a = [[1, 2], [3, 4]], b (weight) = [[5, 6], [7, 8]] -> x * w^T = [[17, 23], [39, 53]]
+        let x = vec![1.0, 2.0, 3.0, 4.0];
+        let w = Mat::new(2, 2, vec![5.0, 6.0, 7.0, 8.0]);
+        let got = matmul_nt(&x, 2, 2, &w);
+        assert_eq!(got, vec![17.0, 23.0, 39.0, 53.0]);
+        // Same product through matmul_nn with the transposed weight.
+        let wt = vec![5.0, 7.0, 6.0, 8.0];
+        assert_eq!(matmul_nn(&x, 2, 2, &wt, 2), got);
+    }
+
+    #[test]
+    fn matrix_products_handle_the_attention_widths() {
+        // The argument order of `sgemm` is (m, k, n); a mix-up here reads out of bounds.
+        let rows = 5;
+        let inner = 2304;
+        let x: Vec<f32> = (0..rows * inner).map(|i| (i % 7) as f32 * 0.01).collect();
+        for out in [24usize, 384, 1024, 3072] {
+            let w = Mat::new(out, inner, vec![0.5; out * inner]);
+            let y = matmul_nt(&x, rows, inner, &w);
+            assert_eq!(y.len(), rows * out);
+            let expected: f32 = (0..inner).map(|i| (i % 7) as f32 * 0.01 * 0.5).sum();
+            assert!(
+                (y[0] - expected).abs() < 1e-2 * expected.abs().max(1.0),
+                "out {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn rms_norm_matches_its_definition() {
+        let x = vec![3.0, 4.0];
+        let got = rms_norm(&x, 1, 2, Some(&[2.0, 2.0]), 1e-6);
+        let scale = 1.0 / (12.5f32 + 1e-6).sqrt();
+        assert!((got[0] - 6.0 * scale).abs() < 1e-5);
+        assert!((got[1] - 8.0 * scale).abs() < 1e-5);
+    }
+
+    #[test]
+    fn softmax_sums_to_one_and_ignores_masks() {
+        let mut values = vec![0.0, f32::NEG_INFINITY, 2.0];
+        softmax_in_place(&mut values);
+        assert!((values.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+        assert_eq!(values[1], 0.0);
+        assert!(values[2] > values[0]);
+    }
+}
