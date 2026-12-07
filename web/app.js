@@ -91,11 +91,16 @@
   // Talking to the server
   // -------------------------------------------------------------------------------------------
 
+  /// What the user typed, without the spaces that come with a paste. Blank is no key.
+  function cleanKey(value) {
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
   function requestKey() {
     if (state.keyPrompted) return;
     state.keyPrompted = true;
     dom.keyButton.hidden = false;
-    const entered = window.prompt('This tensorlens server needs an API key:');
+    const entered = cleanKey(window.prompt('This tensorlens server needs an API key:'));
     if (entered) {
       window.localStorage.setItem(KEY_STORAGE, entered);
       window.location.reload();
@@ -1141,9 +1146,8 @@
     });
     dom.keyButton.hidden = !apiKey;
     dom.keyButton.addEventListener('click', function () {
-      const entered = window.prompt(
-        'API key for this tensorlens server (stored in this browser):',
-        apiKey
+      const entered = cleanKey(
+        window.prompt('API key for this tensorlens server (stored in this browser):', apiKey)
       );
       if (entered) {
         window.localStorage.setItem(KEY_STORAGE, entered);

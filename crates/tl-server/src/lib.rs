@@ -215,14 +215,15 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
     next.run(request).await
 }
 
-/// `?key=...` from the websocket handshake only, percent-decoded by axum's form decoder.
+/// `?key=...` from the websocket handshake only, percent-decoded by axum's form decoder and trimmed.
 ///
 /// That decoder is lenient: `%2B` becomes `+`, a malformed `%ZZ` is kept literally and invalid UTF-8 becomes
 /// U+FFFD. Leniency is safe here because the result is only ever compared against the configured key, and it
-/// means a key with `+`, `/` or `=` (base64) survives the round trip.
+/// means a key with `+`, `/` or `=` (base64) survives the round trip. The trim matches the header path and
+/// [`configured_key`], so `?key=secret%20` and `?key=secret` are the same key.
 fn query_key(uri: &axum::http::Uri) -> Option<String> {
     let params: HashMap<String, String> = Query::try_from_uri(uri).ok()?.0;
-    params.get("key").cloned()
+    params.get("key").map(|key| key.trim().to_string())
 }
 
 fn has_json_content_type(request: &Request) -> bool {
@@ -514,9 +515,14 @@ mod tests {
     }
 
     #[test]
-    fn the_query_key_is_decoded() {
+    fn the_query_key_is_decoded_and_trimmed() {
         let uri = axum::http::Uri::from_static("/lens/ws?key=ab%2Bc%2Fd%3D%3D");
         assert_eq!(query_key(&uri).as_deref(), Some("ab+c/d=="));
+        // A trailing encoded space (a key typed into a prompt, or a copied URL) is not part of the key.
+        let padded = axum::http::Uri::from_static("/lens/ws?key=secret%20");
+        assert_eq!(query_key(&padded).as_deref(), Some("secret"));
+        let both = axum::http::Uri::from_static("/lens/ws?key=%20secret%20");
+        assert_eq!(query_key(&both).as_deref(), Some("secret"));
         let plain = axum::http::Uri::from_static("/lens/ws?key=secret&x=1");
         assert_eq!(query_key(&plain).as_deref(), Some("secret"));
         let others = axum::http::Uri::from_static("/lens/ws?other=1");
