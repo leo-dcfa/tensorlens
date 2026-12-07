@@ -21,6 +21,7 @@ use tokio_stream::wrappers::BroadcastStream;
 const INDEX_HTML: &str = include_str!("../../../web/index.html");
 const APP_JS: &str = include_str!("../../../web/app.js");
 const STYLE_CSS: &str = include_str!("../../../web/style.css");
+const LOGO_SVG: &str = include_str!("../../../web/logo.svg");
 
 // ---------------------------------------------------------------------------------------------
 // Health, models, info
@@ -53,6 +54,41 @@ pub(crate) async fn models(State(state): State<AppState>) -> Json<Value> {
             "owned_by": "tensorlens",
         }],
     }))
+}
+
+/// The models this server can run, which are in memory, and which one is answering.
+pub(crate) async fn list_models(State(state): State<AppState>) -> Json<Value> {
+    Json(model_list(&state))
+}
+
+fn model_list(state: &AppState) -> Value {
+    json!({
+        "models": state.models().list(),
+        "free_memory_bytes": state.models().free_memory(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SelectModel {
+    name: String,
+}
+
+/// Make another model the active one. Waits for the running request to finish, loads the model if it is not
+/// in memory (unloading others when memory is short) and answers when it is ready.
+pub(crate) async fn select_model(
+    State(state): State<AppState>,
+    Json(request): Json<SelectModel>,
+) -> ApiResult<Json<Value>> {
+    let _turn = state.queue().await;
+    let models = state.models().clone();
+    let switched = tokio::task::spawn_blocking(move || models.select(&request.name))
+        .await
+        .map_err(|error| ApiError::internal(format!("the model switch failed: {error}")))??;
+    let mut answer = model_list(&state);
+    answer["active"] = json!(switched.active);
+    answer["unloaded"] = json!(switched.unloaded);
+    Ok(Json(answer))
 }
 
 pub(crate) async fn info(State(state): State<AppState>) -> Json<Value> {
@@ -289,8 +325,13 @@ pub(crate) async fn style_css() -> Response {
     asset("text/css; charset=utf-8", STYLE_CSS)
 }
 
-pub(crate) async fn favicon() -> StatusCode {
-    StatusCode::NO_CONTENT
+pub(crate) async fn logo_svg() -> Response {
+    asset("image/svg+xml", LOGO_SVG)
+}
+
+/// Browsers that ask for `/favicon.ico` without reading the page's icon link get the logo as well.
+pub(crate) async fn favicon() -> Response {
+    asset("image/svg+xml", LOGO_SVG)
 }
 
 fn asset(content_type: &'static str, body: &'static str) -> Response {

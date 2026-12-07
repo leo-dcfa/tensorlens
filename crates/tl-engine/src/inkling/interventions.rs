@@ -7,8 +7,6 @@
 use anyhow::{bail, Result};
 use tl_api::{ActiveIntervention, Intervention, PassFilter, Site, SteerDirection};
 
-use crate::inkling::model::Model;
-
 /// One change to a site's activation, applied position by position.
 #[derive(Debug, Clone)]
 pub enum SiteOp {
@@ -108,13 +106,16 @@ fn pass_matches(passes: &PassFilter, pass: u8) -> bool {
 /// Compile every active intervention into one entry per visit of `visits`/`passes`.
 ///
 /// `visits[i]` is the layer the `i`th visit runs and `passes[i]` its loop pass.
+///
+/// `width` is the residual stream's width and `unembedding_row` the model's output row of a token, the
+/// direction a `Steer` towards that token moves along.
 pub fn compile(
     active: &[ActiveIntervention],
-    model: &Model,
+    width: usize,
+    unembedding_row: &dyn Fn(u32) -> Result<Vec<f32>>,
     visits: &[usize],
     passes: &[u8],
 ) -> Result<Vec<Option<VisitIntervention>>> {
-    let width = model.config.text.hidden_size;
     let mut compiled: Vec<Option<VisitIntervention>> = vec![None; visits.len()];
     for entry in active {
         // LoopPasses is read from the same list by the caller; it changes the schedule, not a site.
@@ -171,7 +172,7 @@ pub fn compile(
                     let vector = match direction {
                         SteerDirection::Vector(vector) => vector.clone(),
                         SteerDirection::Token(id) => {
-                            let row = model.unembedding_row(*id)?;
+                            let row = unembedding_row(*id)?;
                             let norm = row.iter().map(|value| value * value).sum::<f32>().sqrt();
                             if norm <= 0.0 || !norm.is_finite() {
                                 bail!(

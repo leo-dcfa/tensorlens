@@ -1,15 +1,20 @@
 //! `tensorlens` — the command line front door.
 //!
-//! Three verbs: serve the API and the dashboard, generate from a prompt, or inspect the weights.
+//! Three verbs: serve the API and the dashboard, generate from a prompt, or inspect the weights. With no
+//! `--model`, the first two run Pythia-70m, fetched once (see [`fetch`]).
+
+mod fetch;
 
 use std::ops::ControlFlow;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use tl_api::{ChatMessage, Engine, GenerateRequest, LensEvent, LensOptions, Sampling};
-use tl_engine::{Backend, EngineOptions, InklingEngine};
-use tl_server::{serve, ServerConfig, DEFAULT_HOST, DEFAULT_PORT};
+use tl_engine::{Backend, EngineOptions};
+use tl_server::models::{ModelChoice, Models};
+use tl_server::{serve_models, ServerConfig, DEFAULT_HOST, DEFAULT_PORT};
 
 #[derive(Parser)]
 #[command(
@@ -40,9 +45,14 @@ struct BackendArgs {
 enum Command {
     /// Serve the HTTP API, the live lens feed and the dashboard.
     Serve {
-        /// The checkpoint directory of the real engine.
-        #[arg(long)]
-        model: Option<String>,
+        /// A model folder, or the name of a model TensorLens fetches itself (pythia-70m, pythia-160m,
+        /// pythia-1.4b). Default: pythia-70m, downloaded from Hugging Face on first use.
+        ///
+        /// Give it more than once (or comma-separated) to choose between models in the dashboard: the first
+        /// is loaded at start-up, the others when they are selected. Fetched models already in the cache
+        /// are offered too.
+        #[arg(long, env = "TENSORLENS_MODEL", value_delimiter = ',')]
+        model: Vec<String>,
         /// Serve the deterministic mock engine instead of a real model.
         #[arg(long)]
         mock: bool,
@@ -59,6 +69,10 @@ enum Command {
         /// server from starting.
         #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         api_key: Option<String>,
+        /// Serve a non-loopback --host with no API key. Only on a private network whose every device you
+        /// trust (a tailnet, say): anyone who can reach the port can run and steer the model.
+        #[arg(long)]
+        without_key: bool,
         /// Budget of the decoded-expert cache, in GiB (default 24).
         #[arg(long)]
         expert_cache_gib: Option<f64>,
@@ -67,9 +81,9 @@ enum Command {
     },
     /// Generate a continuation and report its speed.
     Generate {
-        /// The checkpoint directory.
-        #[arg(long)]
-        model: String,
+        /// A model folder or a fetchable model's name (default: pythia-70m).
+        #[arg(long, env = "TENSORLENS_MODEL")]
+        model: Option<String>,
         /// The prompt. With --chat it is one user turn.
         prompt: String,
         /// How many tokens to generate.
@@ -92,9 +106,9 @@ enum Command {
     },
     /// List the text-model tensors, or print one tensor's decoded statistics.
     Inspect {
-        /// The checkpoint directory.
-        #[arg(long)]
-        model: String,
+        /// A model folder or a fetchable model's name (default: pythia-70m).
+        #[arg(long, env = "TENSORLENS_MODEL")]
+        model: Option<String>,
         /// Print statistics for this tensor instead of the list.
         #[arg(long)]
         stats: Option<String>,
@@ -110,9 +124,19 @@ fn main() -> ExitCode {
             host,
             port,
             api_key,
+            without_key,
             expert_cache_gib,
             backend,
-        } => run_serve(model, mock, host, port, api_key, expert_cache_gib, backend),
+        } => run_serve(
+            model,
+            mock,
+            host,
+            port,
+            api_key,
+            without_key,
+            expert_cache_gib,
+            backend,
+        ),
         Command::Generate {
             model,
             prompt,
@@ -123,7 +147,7 @@ fn main() -> ExitCode {
             expert_cache_gib,
             backend,
         } => run_generate(
-            &model,
+            model.as_deref(),
             &prompt,
             max_tokens,
             chat,
@@ -132,19 +156,20 @@ fn main() -> ExitCode {
             expert_cache_gib,
             backend,
         ),
-        Command::Inspect { model, stats } => run_inspect(&model, stats.as_deref()),
+        Command::Inspect { model, stats } => run_inspect(model.as_deref(), stats.as_deref()),
     }
 }
 
 fn load_engine(
-    model: &str,
+    model: Option<&str>,
     expert_cache_gib: Option<f64>,
     backend: BackendArgs,
-) -> Result<InklingEngine, String> {
-    eprintln!("loading {model} ...");
+) -> Result<Arc<dyn Engine>, String> {
+    let folder = fetch::resolve(model)?;
+    eprintln!("loading {} ...", folder.display());
     let started = std::time::Instant::now();
-    let engine = InklingEngine::load(
-        model,
+    let engine = tl_engine::load_engine(
+        &folder,
         EngineOptions {
             expert_cache_gib,
             threads: None,
@@ -163,23 +188,22 @@ fn load_engine(
     Ok(engine)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_serve(
-    model: Option<String>,
+    model: Vec<String>,
     mock: bool,
     host: String,
     port: u16,
     api_key: Option<String>,
+    without_key: bool,
     expert_cache_gib: Option<f64>,
     backend: BackendArgs,
 ) -> ExitCode {
-    let engine: Arc<dyn Engine> = if mock {
-        Arc::new(tl_server::mock::MockEngine::new())
+    let models = if mock {
+        Models::single(Arc::new(tl_server::mock::MockEngine::new()))
     } else {
-        let Some(model) = model else {
-            eprintln!("serving the real engine needs --model DIR (or pass --mock)");
-            return ExitCode::from(2);
-        };
-        let engine = match load_engine(&model, expert_cache_gib, backend) {
+        let first = model.first().cloned();
+        let engine = match load_engine(first.as_deref(), expert_cache_gib, backend.clone()) {
             Ok(engine) => engine,
             Err(message) => {
                 eprintln!("{message}");
@@ -193,12 +217,18 @@ fn run_serve(
             info.visits.len(),
             info.max_context
         );
-        Arc::new(engine)
+        let choices = model_choices(&model, &info.name, expert_cache_gib, &backend);
+        if choices.len() > 1 {
+            let names: Vec<&str> = choices.iter().map(|choice| choice.name.as_str()).collect();
+            eprintln!("models to choose from: {}", names.join(", "));
+        }
+        Models::new(choices, &info.name, engine)
     };
     let config = ServerConfig {
         host,
         port,
         api_key: resolve_key(api_key, std::env::var("TENSORLENS_API_KEY").ok()),
+        without_key,
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -218,10 +248,10 @@ fn run_serve(
             )
             .init();
         let address = config.bind_addr();
-        match serve(engine, config).await {
+        match serve_models(models, config).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("tensorlens cannot serve on {address}: {error}");
+                eprintln!("TensorLens cannot serve on {address}: {error}");
                 ExitCode::FAILURE
             }
         }
@@ -230,7 +260,7 @@ fn run_serve(
 
 #[allow(clippy::too_many_arguments)]
 fn run_generate(
-    model: &str,
+    model: Option<&str>,
     prompt: &str,
     max_tokens: u32,
     chat: bool,
@@ -382,7 +412,7 @@ fn run_generate(
     ExitCode::SUCCESS
 }
 
-fn run_inspect(model: &str, stats: Option<&str>) -> ExitCode {
+fn run_inspect(model: Option<&str>, stats: Option<&str>) -> ExitCode {
     let engine = match load_engine(
         model,
         None,
@@ -425,8 +455,89 @@ fn run_inspect(model: &str, stats: Option<&str>) -> ExitCode {
                 tensor.bytes as f64 / (1024.0 * 1024.0)
             );
         }
-        println!("{} text-model tensors", tensors.len());
+        println!("{} tensors", tensors.len());
         ExitCode::SUCCESS
+    }
+}
+
+/// The models the server offers: every `--model` given (the first is the one already loaded, under the name
+/// it reports), then the fetched models already in the cache.
+fn model_choices(
+    given: &[String],
+    loaded_name: &str,
+    expert_cache_gib: Option<f64>,
+    backend: &BackendArgs,
+) -> Vec<ModelChoice> {
+    let mut specs: Vec<(String, String)> = Vec::new();
+    let first = given
+        .first()
+        .cloned()
+        .unwrap_or_else(|| fetch::DEFAULT_MODEL.to_string());
+    specs.push((loaded_name.to_string(), first));
+    for spec in given.iter().skip(1) {
+        let name = Path::new(spec)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| spec.clone());
+        specs.push((name, spec.clone()));
+    }
+    for (name, folder) in fetch::cached() {
+        specs.push((name.to_string(), folder.to_string_lossy().into_owned()));
+    }
+    let mut choices: Vec<ModelChoice> = Vec::new();
+    for (name, spec) in specs {
+        if choices.iter().any(|choice| choice.name == name) {
+            continue;
+        }
+        let (memory_bytes, detail) = estimate(&spec, backend.backend);
+        let (expert_cache_gib, backend) = (expert_cache_gib, backend.clone());
+        choices.push(ModelChoice {
+            name,
+            detail,
+            memory_bytes,
+            loader: Arc::new(move || {
+                load_engine(Some(&spec), expert_cache_gib, backend.clone())
+                    .map_err(|message| anyhow::anyhow!(message))
+            }),
+        });
+    }
+    choices
+}
+
+/// A rough figure for the main memory a model takes once loaded, and a line saying where it runs.
+fn estimate(spec: &str, backend: Backend) -> (u64, String) {
+    const GIB: u64 = 1 << 30;
+    let folder = Path::new(spec);
+    if !folder.is_dir() {
+        // A fetchable model that is not downloaded yet: f16 weights, held as f32.
+        let weights = fetch::known_weight_bytes(spec).unwrap_or(0);
+        return (
+            weights * 2 + GIB / 4,
+            "CPU, downloaded when first selected".to_string(),
+        );
+    }
+    if tl_engine::PythiaConfig::matches(folder) {
+        let weights: u64 = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "safetensors")
+            })
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|meta| meta.len())
+            .sum();
+        return (weights * 2 + GIB / 4, "CPU".to_string());
+    }
+    match backend {
+        Backend::Cpu => (45 * GIB, "CPU, about 45 GB of memory".to_string()),
+        Backend::Auto | Backend::Cuda => (
+            8 * GIB,
+            "GPU when there is one (about 20 GB of GPU memory)".to_string(),
+        ),
     }
 }
 

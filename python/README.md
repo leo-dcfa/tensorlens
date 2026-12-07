@@ -1,6 +1,6 @@
-# tensorlens for Python
+# TensorLens for Python
 
-A small client for a running tensorlens engine. The engine does the work (in Rust and CUDA); this package
+A small client for a running TensorLens engine. The engine does the work (in Rust and CUDA); this package
 speaks its HTTP API and hands back numpy arrays. It needs Python 3.9+ and numpy, nothing else.
 
     pip install ./python                  # from the repository root
@@ -67,3 +67,11 @@ Tests run against the engine's built-in mock:
 
     cargo build --release
     PYTHONPATH=python/src python -m unittest discover python/tests
+
+## Model settings
+
+`lens.settings` lists the settings the loaded model's chat format takes. For a model with a thinking effort:
+
+    lens.chat("What is 17 times 3?", reasoning_effort="low")
+
+They apply to chat requests; a setting the model does not have raises `TensorlensError`.

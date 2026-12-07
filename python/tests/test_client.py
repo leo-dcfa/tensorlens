@@ -78,6 +78,26 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(run.lens(0, 0), [])
         self.assertFalse(run.lens_prob().any())
 
+    def test_model_settings_go_with_chat_requests(self):
+        setting = self.lens.settings[0]
+        self.assertEqual(setting["name"], "reasoning_effort")
+        low = self.lens.chat("hi", max_tokens=2, reasoning_effort="low")
+        plain = self.lens.chat("hi", max_tokens=2)
+        self.assertEqual(low.prompt_tokens > plain.prompt_tokens, True)
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.chat("hi", reasoning_effort="enormous")
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.chat("hi", no_such_setting=1)
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.generate("raw text", reasoning_effort="low")
+
+    def test_models_are_listed(self):
+        models = self.lens.models()
+        self.assertEqual([model["active"] for model in models], [True])
+        self.assertEqual(self.lens.select_model(models[0]["name"])["active"], models[0]["name"])
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.select_model("no-such-model")
+
     def test_streaming_yields_the_same_text(self):
         whole = self.lens.generate("hello world", max_tokens=6).text
         self.assertEqual("".join(self.lens.stream("hello world", max_tokens=6)), whole)

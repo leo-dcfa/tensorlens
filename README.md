@@ -1,14 +1,15 @@
-# tensorlens
+<p><img src="docs/logo-wordmark.svg" alt="TensorLens" width="420"></p>
 
 An inference engine where looking inside the model is the main feature, not an afterthought.
 
 Most engines fuse everything between input and output for speed, so the inside of the model is invisible while
-it serves. tensorlens goes the other way: every step between layers is a named point that can be **watched**
+it serves. TensorLens goes the other way: every step between layers is a named point that can be **watched**
 (live, while tokens are generated) and **changed** (switch an expert off, scale a dimension, steer the residual
 stream, run the loop fewer times) without restarting anything.
 
-> **Status: early.** One model, two backends: a CPU reference (about 3 tokens/s) and CUDA (about 50 tokens/s
-> on an RTX 5090, 36 with the lens drawn for every layer visit). See "What works".
+> **Status: early.** Two model families. Pythia (small, the default, fetched on first run) on the CPU, and
+> Inkling 2 Mini on a CPU reference (about 3 tokens/s) or CUDA (about 50 tokens/s on an RTX 5090, 36 with the
+> lens drawn for every layer visit). See "What works".
 
 ## See it
 
@@ -42,7 +43,7 @@ select it, and the running engine compiles it and uses it from the next token.
 - **One seam.** `crates/tl-api` defines the `Engine` trait and plain data types (`LensEvent`, `Intervention`,
   `KernelSlot`). The server, the dashboard and the tests only know that seam, so a backend can be replaced
   without touching them.
-- **Standard checkpoints.** tensorlens reads the model's own safetensors files as published. It has no model
+- **Standard checkpoints.** TensorLens reads the model's own safetensors files as published. It has no model
   format of its own and ships no quantised weights.
 - **A reference backend first.** The CPU backend is written to be read and to be right. The CUDA backend is
   the same forward pass, mechanism for mechanism, and is checked against it.
@@ -55,6 +56,7 @@ select it, and the running engine compiles it and uses it from the next token.
 |---|---|
 | `crates/tl-api` | the seam: `Engine` trait, lens events, interventions |
 | `crates/tl-engine` | weights, quant decoding, tokenizer, the model, the CPU reference backend |
+| `crates/tl-engine/src/pythia` | Pythia (GPT-NeoX) on the CPU |
 | `crates/tl-engine/src/cuda` | the CUDA backend: driver bindings, `kernels.cu`, the forward pass on the GPU |
 | `kernels/` | an example replacement kernel |
 | `crates/tl-server` | OpenAI-compatible HTTP API, live lens WebSocket, intervention API, a mock engine |
@@ -64,16 +66,36 @@ select it, and the running engine compiles it and uses it from the next token.
 | `tools/demos` | how the recordings in this README are made |
 | `tests/fixtures/oracle` | reference activations from an independent implementation |
 | `tools/make_oracle.py` | how those fixtures were made |
+| `tests/fixtures/pythia-*` | Pythia activations and logits from Hugging Face transformers |
+| `tools/make_pythia_oracle.py` | how those fixtures were made |
 
-## First model
+## Models
 
-[Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini): a looped mixture-of-experts
+**[Pythia](https://github.com/EleutherAI/pythia)** (EleutherAI, Apache-2.0) is the default: the small
+GPT-NeoX models much interpretability work is done on. `tensorlens serve` with no `--model` fetches
+`pythia-70m` (168 MB) on first run; `--model pythia-160m` and `--model pythia-1.4b` are known too. A download
+comes from Hugging Face at a pinned revision, is checked against SHA-256 sums compiled into the binary, and is
+kept in `~/.cache/tensorlens` (or `$TENSORLENS_HOME`). `TENSORLENS_OFFLINE=1` forbids downloading. Pythia has
+no experts, no loop and no chat format: it continues text.
+
+**[Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini)**: a looped mixture-of-experts
 transformer (24 layers, the 12 core layers run three times, 128 routed experts per layer, 8 per token). A loop
 is a good thing to look inside: the same weights visit each token three times.
 
 ## What works
 
-Checked on an Apple M5 Max (CPU only), Inkling 2 Mini as published:
+Pythia, checked on an Apple M5 Max:
+
+- **It is the published model.** Against Hugging Face transformers on the same weights
+  (`tests/fixtures/pythia-70m`, `pythia-160m`): the residual stream, attention output and MLP output of every
+  layer agree to a relative error below 3e-3 (both sides compute in f32; the difference is rounding order),
+  the top token agrees at every position, and 24 greedy tokens are identical on three prompts.
+  `cargo test --release -p tl-engine --test pythia`.
+- The lens, activation read-back, scaling a dimension or a sublayer and steering work as below; ablating an
+  expert and changing loop passes are refused, since the model has neither. About 120 tokens/s for
+  pythia-70m on the CPU.
+
+Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 
 - **The model runs and is right.** Against an independent implementation on the same weights
   (`tests/fixtures/oracle`): the top token agrees at 65 of 66 positions over four prompts, the residual stream
@@ -109,6 +131,14 @@ Checked on an Apple M5 Max (CPU only), Inkling 2 Mini as published:
     example.
 - **An OpenAI-compatible endpoint** (`/v1/chat/completions`, `/v1/completions`, streaming). With
   `"lens": {"trace": true}` in the request, the response carries the trace of every token.
+- **Several models, one server.** Give `--model` more than once and the dashboard shows a model selector
+  (`GET`/`POST /lens/models`, `lens.select_model(...)` in Python). Models stay in memory while it lasts, so
+  switching back is instant; when a model that is not loaded would not fit in free memory, the least recently
+  used ones are unloaded first. Main memory is measured (Linux and macOS); GPU memory is not, so a load that
+  fails is retried once with every other model unloaded.
+- **The model's own settings.** `/lens/info` lists the settings a model's chat format takes, read from its
+  template. For Inkling that is `reasoning_effort` (`none` to `max`): send it with a chat request, or pick it
+  in the dashboard. A setting the model does not have is refused.
 - **A Python client** (`python/`): `tensorlens.connect().generate(...)` returns the text with per-visit
   norms, routed experts and the lens as numpy arrays; interventions are context managers.
 
@@ -124,18 +154,24 @@ Checked on an Apple M5 Max (CPU only), Inkling 2 Mini as published:
   that it does. Kernel files are only ever read from the folder the operator names at start-up.
 - Text only (no vision tower), no draft head, one request at a time, context capped at 8192.
 - Special-token text typed inside a chat message is tokenised as control tokens.
-- One model. Attention patterns are not exposed yet, and there is no activation patching between two prompts.
+- Pythia runs on the CPU only (the GPU backend knows Inkling), and only its `matmul` kernel is a slot.
+- Attention patterns are not exposed yet, and there is no activation patching between two prompts.
 - Python code cannot run inside a forward pass (no custom hooks): the client drives the engine's own
   interventions over HTTP.
 
 ## Running
 
     cargo build --release
-    ./target/release/tensorlens serve --model /path/to/Inkling-2-Mini      # dashboard on http://127.0.0.1:8090
+    ./target/release/tensorlens serve                                      # pythia-70m, dashboard on http://127.0.0.1:8090
+    ./target/release/tensorlens serve --model /path/to/Inkling-2-Mini
+    ./target/release/tensorlens serve --model /path/to/Inkling-2-Mini --model pythia-160m   # choose in the dashboard
     ./target/release/tensorlens generate --model /path/to/Inkling-2-Mini "The capital of France is" --lens 3
     ./target/release/tensorlens serve --mock                               # the dashboard without a model
 
-It listens on loopback only unless you pass `--host` together with `--api-key`.
+It listens on loopback only unless you pass `--host` together with `--api-key`. On a private network whose
+every device you trust (a VPN, say), `--host <that address> --without-key` serves that one address with no
+key: anyone who can reach the port can then run and steer the model, and the dashboard must be opened by that
+address.
 
 `--backend auto|cpu|cuda` picks where the model runs (auto: the GPU when one can be opened). The CPU backend
 needs about 45 GB of RAM. The CUDA backend needs about 20 GB of GPU memory, 8 GB of RAM, an NVIDIA driver, and

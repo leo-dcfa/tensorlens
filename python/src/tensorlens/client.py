@@ -119,10 +119,24 @@ class Client:
         """What the engine is running: name, backend, sizes and the visit schedule. Read live."""
         return self._call("GET", "/lens/info")
 
+    def models(self) -> List[Dict[str, Any]]:
+        """The models the server offers: name, whether each is loaded and which one is active."""
+        return self._call("GET", "/lens/models")["models"]
+
+    def select_model(self, name: str) -> Dict[str, Any]:
+        """Make ``name`` the active model. It is loaded if needed, and the server unloads other models
+        when memory is short; the answer's ``unloaded`` lists them. Returns when the model is ready."""
+        return self._call("POST", "/lens/models", {"name": name})
+
     @property
     def visits(self) -> List[Dict[str, Any]]:
         """The visit schedule the next request will run (it follows an active ``loop_passes``)."""
         return self.info["visits"]
+
+    @property
+    def settings(self) -> List[Dict[str, Any]]:
+        """The chat settings this model takes: name, label, options and default of each."""
+        return self.info.get("settings", [])
 
     def tokenize(self, text: str) -> List[Dict[str, Any]]:
         """The tokens of ``text``: ``[{"id": ..., "text": ...}, ...]``."""
@@ -141,27 +155,41 @@ class Client:
     # ------------------------------------------------------------------------------------------
 
     def _body(self, prompt: Union[str, List[Dict[str, str]]], max_tokens: int, temperature: float,
-              top_p: float, seed: Optional[int]) -> "tuple[str, Dict[str, Any]]":
+              top_p: float, seed: Optional[int],
+              settings: Dict[str, Any]) -> "tuple[str, Dict[str, Any]]":
         body: Dict[str, Any] = {"max_tokens": max_tokens, "temperature": temperature, "top_p": top_p}
         if seed is not None:
             body["seed"] = seed
         if isinstance(prompt, str):
+            if settings:
+                raise TensorlensError(
+                    f"model settings ({', '.join(settings)}) apply to chat messages, not to raw text")
             body["prompt"] = prompt
             return "/v1/completions", body
+        known = [setting["name"] for setting in self.settings]
+        for name in settings:
+            if name not in known:
+                raise TensorlensError(
+                    f"this model has no setting {name!r} (it has: {', '.join(known) or 'none'})")
         body["messages"] = prompt
+        body.update(settings)
         return "/v1/chat/completions", body
 
     def generate(self, prompt: Union[str, List[Dict[str, str]]], max_tokens: int = 24, *,
                  temperature: float = 0.0, top_p: float = 1.0, seed: Optional[int] = None,
-                 lens_top_k: int = 5, next_top_k: int = 5, trace_prompt: bool = True) -> Run:
+                 lens_top_k: int = 5, next_top_k: int = 5, trace_prompt: bool = True,
+                 **settings: Any) -> Run:
         """Run a prompt and return the text with the trace of every token.
 
         ``prompt`` is raw text to continue, or a list of chat messages (``{"role": ..., "content": ...}``)
         for the model's chat template. ``lens_top_k`` is the number of logit-lens candidates kept per visit;
         0 switches the lens off, which is faster.
+
+        Further keywords are the model's own chat settings, as ``lens.settings`` lists them: for a model
+        with a thinking effort, ``reasoning_effort="low"``.
         """
         visits = self.visits
-        path, body = self._body(prompt, max_tokens, temperature, top_p, seed)
+        path, body = self._body(prompt, max_tokens, temperature, top_p, seed, settings)
         body["lens"] = {"trace": True, "top_k": lens_top_k, "next_top_k": next_top_k,
                         "trace_prompt": trace_prompt}
         return Run(self._call("POST", path, body), visits)
@@ -172,9 +200,9 @@ class Client:
 
     def stream(self, prompt: Union[str, List[Dict[str, str]]], max_tokens: int = 64, *,
                temperature: float = 0.0, top_p: float = 1.0,
-               seed: Optional[int] = None) -> Iterator[str]:
+               seed: Optional[int] = None, **settings: Any) -> Iterator[str]:
         """Yield the answer piece by piece as it is produced (no trace; watch the dashboard for that)."""
-        path, body = self._body(prompt, max_tokens, temperature, top_p, seed)
+        path, body = self._body(prompt, max_tokens, temperature, top_p, seed, settings)
         body["stream"] = True
         with self._open("POST", path, body) as response:
             for raw in response:

@@ -30,6 +30,7 @@ pub fn tensor_format(config: &ModelConfig, name: &str, format: Format) -> &'stat
     }
     match format {
         Format::F8E4M3 => "fp8",
+        Format::F16 => "f16",
         Format::Bf16 => "bf16",
         Format::F32 => "f32",
         Format::U8 => "u8",
@@ -128,7 +129,7 @@ impl Accumulator {
 }
 
 /// Statistics of a densely stored tensor, read in chunks of at most a few million values.
-fn dense_stats(
+pub(crate) fn dense_stats(
     checkpoint: &Checkpoint,
     name: &str,
     format: Format,
@@ -145,6 +146,17 @@ fn dense_stats(
                     .0
                     .iter()
                     .map(|c| f32::from_le_bytes(*c))
+                    .collect::<Vec<_>>();
+                accumulator.absorb(&decoded);
+            }
+        }
+        Format::F16 => {
+            for values in bytes[..elements * 2].chunks(chunk * 2) {
+                let decoded = values
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| half::f16::from_bits(u16::from_le_bytes(*c)).to_f32())
                     .collect::<Vec<_>>();
                 accumulator.absorb(&decoded);
             }

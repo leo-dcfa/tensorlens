@@ -103,6 +103,9 @@ struct ChatRequest {
     #[serde(default)]
     model: Option<String>,
     messages: Vec<ChatMessage>,
+    /// How much the model should think first, for a model that has the setting (see `/lens/info`).
+    #[serde(default)]
+    reasoning_effort: Option<Value>,
     #[serde(default = "default_max_tokens")]
     max_tokens: u32,
     #[serde(default)]
@@ -535,7 +538,17 @@ pub(crate) async fn chat_completions(
     if request.messages.is_empty() {
         return Err(ApiError::invalid("messages must not be empty"));
     }
-    let templated = state.engine().render_chat(&request.messages)?;
+    let mut settings = tl_api::ChatSettings::new();
+    if let Some(effort) = request
+        .reasoning_effort
+        .clone()
+        .filter(|value| !value.is_null())
+    {
+        settings.insert("reasoning_effort".to_string(), effort);
+    }
+    let templated = state
+        .engine()
+        .render_chat_with(&request.messages, &settings)?;
     let prompt: Vec<u32> = state
         .engine()
         .tokenize(&templated)?

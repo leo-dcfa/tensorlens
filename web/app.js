@@ -1,14 +1,20 @@
-// tensorlens dashboard. Plain JavaScript, no build step, no framework, no network calls except to the server
+// TensorLens dashboard. Plain JavaScript, no build step, no framework, no network calls except to the server
 // that served this file.
 (function () {
   'use strict';
 
   const KEY_STORAGE = 'tensorlens.key';
-  const CELL_W = 16;
-  const CELL_H = 10;
-  const GUTTER = 118;
-  const HEADER = 64;
+  const CELL_W = 24;
+  // Rows share about this much height: a 6-layer model gets tall cells, a 48-visit one compact ones.
+  const FLOW_HEIGHT = 720;
+  const CELL_H_MIN = 15;
+  const CELL_H_MAX = 40;
+  const GUTTER = 150;
+  const HEADER = 92;
   const MAX_COLUMNS = 400;
+  // One cell of the experts grid (layer by expert).
+  const EXPERT_W = 11;
+  const EXPERT_H = 22;
 
   // A key in the address bar is used once, stored, and stripped so it does not sit in history; after that the
   // stored key wins, so a freshly entered key replaces a stale one from a bookmark.
@@ -36,6 +42,8 @@
     prompt: byId('prompt'),
     maxTokens: byId('max-tokens'),
     rawMode: byId('raw-mode'),
+    modelSettings: byId('model-settings'),
+    modelSelect: byId('model-select'),
     generate: byId('generate'),
     stop: byId('stop'),
     status: byId('status'),
@@ -224,15 +232,16 @@
       if (column && column.visits && column.visits.length > visits) visits = column.visits.length;
     }
     if (visits < 1) visits = 1;
+    const cellH = Math.max(CELL_H_MIN, Math.min(CELL_H_MAX, Math.floor(FLOW_HEIGHT / visits)));
     return {
       left: GUTTER,
       header: HEADER,
       cellW: CELL_W,
-      cellH: CELL_H,
+      cellH: cellH,
       positions: positions,
       visits: visits,
       width: GUTTER + Math.max(positions, 1) * CELL_W,
-      height: HEADER + visits * CELL_H,
+      height: HEADER + visits * cellH,
     };
   }
 
@@ -253,6 +262,13 @@
     dom.flow.style.width = geom.width + 'px';
     dom.flow.style.height = geom.height + 'px';
     dom.flow.getContext('2d').setTransform(ratio, 0, 0, ratio, 0, 0);
+    // The grid's layout, for anything outside this script that needs to point at a cell.
+    if (dom.flow.dataset) {
+      dom.flow.dataset.left = geom.left;
+      dom.flow.dataset.header = geom.header;
+      dom.flow.dataset.cellW = geom.cellW;
+      dom.flow.dataset.cellH = geom.cellH;
+    }
     state.fullRedraw = true;
     return geom;
   }
@@ -292,7 +308,7 @@
     ctx.fillRect(0, 0, geom.left, geom.height);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = '9px ui-monospace, monospace';
+    ctx.font = '12px ui-monospace, monospace';
     for (let row = 0; row < geom.visits; row += 1) {
       const info = state.visits[row];
       const previous = row > 0 ? state.visits[row - 1] : null;
@@ -362,9 +378,9 @@
       ctx.beginPath();
       ctx.rect(x, 0, geom.cellW, geom.header - 4);
       ctx.clip();
-      ctx.translate(x + geom.cellW / 2 + 3, geom.header - 7);
+      ctx.translate(x + geom.cellW / 2 + 1, geom.header - 7);
       ctx.rotate(-Math.PI / 2);
-      ctx.font = '10px ui-monospace, monospace';
+      ctx.font = '13px ui-monospace, monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = column.phase === 'prompt' ? '#6b7688' : '#cbd5e1';
@@ -466,6 +482,11 @@
   async function refreshSchedule() {
     try {
       const info = await apiJson('/lens/info');
+      // Someone switched the model from another window: everything on this page belongs to the old one.
+      if (state.info && state.info.name && info.name !== state.info.name && info.name !== 'none') {
+        window.location.reload();
+        return;
+      }
       state.info = Object.assign({}, state.info, info);
       state.liveVisits = info.visits || [];
       if (!state.baseVisits || state.liveVisits.length > state.baseVisits.length) {
@@ -821,10 +842,14 @@
   function drawExperts() {
     const info = state.info;
     if (!info) return;
+    // A model with no experts has no grid to show.
+    const panel = dom.experts.closest ? dom.experts.closest('section') : null;
+    if (panel) panel.hidden = info.num_experts === 0;
+    if (info.num_experts === 0) return;
     const layers = info.num_layers || 24;
     const experts = info.num_experts || 128;
-    const cellW = 6;
-    const cellH = 13;
+    const cellW = EXPERT_W;
+    const cellH = EXPERT_H;
     const width = experts * cellW;
     const height = layers * cellH;
     const ratio = window.devicePixelRatio || 1;
@@ -865,8 +890,8 @@
     const info = state.info;
     if (!info) return null;
     const rect = dom.experts.getBoundingClientRect();
-    const cellW = 6;
-    const cellH = 13;
+    const cellW = EXPERT_W;
+    const cellH = EXPERT_H;
     const expert = Math.floor((event.clientX - rect.left) / cellW);
     const layer = Math.floor((event.clientY - rect.top) / cellH);
     if (expert < 0 || expert >= (info.num_experts || 128)) return null;
@@ -1061,17 +1086,50 @@
     if (state.controller) state.controller.abort();
   }
 
+  // The model's own chat settings (thinking effort, say): one select per setting the engine reports. They
+  // apply to chat requests only, so they are hidden while "raw completion" is ticked.
+  function renderSettings() {
+    if (!dom.modelSettings) return;
+    dom.modelSettings.textContent = '';
+    for (const setting of (state.info && state.info.settings) || []) {
+      const label = node('label', null, setting.label + ' ');
+      const select = node('select');
+      select.dataset.setting = setting.name;
+      for (const option of setting.options || []) {
+        const entry = node('option', null, option);
+        entry.value = option;
+        entry.selected = option === setting.default;
+        select.append(entry);
+      }
+      label.append(select);
+      dom.modelSettings.append(label);
+    }
+    dom.modelSettings.hidden = dom.rawMode.checked;
+  }
+
+  function chosenSettings() {
+    const chosen = {};
+    if (!dom.modelSettings || !dom.modelSettings.querySelectorAll) return chosen;
+    for (const select of dom.modelSettings.querySelectorAll('select')) {
+      chosen[select.dataset.setting] = select.value;
+    }
+    return chosen;
+  }
+
   async function generate() {
     if (state.generating) return;
     const raw = dom.rawMode.checked;
     const maxTokens = Math.max(1, Math.min(512, Number(dom.maxTokens.value) || 24));
     const body = raw
       ? { prompt: dom.prompt.value, max_tokens: maxTokens, stream: true }
-      : {
-          messages: [{ role: 'user', content: dom.prompt.value }],
-          max_tokens: maxTokens,
-          stream: true,
-        };
+      : Object.assign(
+          {
+            messages: [{ role: 'user', content: dom.prompt.value }],
+            max_tokens: maxTokens,
+            stream: true,
+          },
+          chosenSettings()
+        );
     dom.answer.textContent = '';
     setStatus('starting…');
     state.controller = new AbortController();
@@ -1143,6 +1201,10 @@
       generate();
     });
     dom.stop.addEventListener('click', stop);
+    if (dom.modelSelect) dom.modelSelect.addEventListener('change', switchModel);
+    dom.rawMode.addEventListener('change', function () {
+      if (dom.modelSettings) dom.modelSettings.hidden = dom.rawMode.checked;
+    });
     dom.prompt.addEventListener('keydown', function (event) {
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
@@ -1290,14 +1352,71 @@
     });
   }
 
+  // The model selector: shown when the server offers more than one model. Switching loads the model if it is
+  // not in memory (the server unloads others when memory is short), then the page starts afresh, since
+  // layers, visits, kernels and weights all belong to the model.
+  function gigabytes(bytes) {
+    return (bytes / 1073741824).toFixed(bytes < 10737418240 ? 1 : 0) + ' GB';
+  }
+
+  async function loadModels() {
+    if (!dom.modelSelect) return;
+    let listed;
+    try {
+      listed = await apiJson('/lens/models');
+    } catch (error) {
+      return;
+    }
+    const models = listed.models || [];
+    dom.modelSelect.textContent = '';
+    for (const model of models) {
+      const entry = node('option', null, model.name + (model.loaded ? '' : '  (not loaded)'));
+      entry.value = model.name;
+      entry.selected = model.active;
+      entry.title = [model.detail, 'about ' + gigabytes(model.memory_bytes) + ' of memory']
+        .filter(Boolean)
+        .join(' · ');
+      dom.modelSelect.append(entry);
+    }
+    dom.modelSelect.hidden = models.length < 2;
+  }
+
+  async function switchModel() {
+    const wanted = dom.modelSelect.value;
+    dom.modelSelect.disabled = true;
+    dom.generate.disabled = true;
+    setStatus('switching to ' + wanted + '… (loading can take a while)');
+    try {
+      const switched = await postJson('/lens/models', { name: wanted });
+      if (switched.unloaded && switched.unloaded.length) {
+        setStatus('unloaded ' + switched.unloaded.join(', ') + ' to make room');
+      }
+      window.location.reload();
+    } catch (error) {
+      setStatus('cannot switch to ' + wanted + ': ' + error.message);
+      dom.modelSelect.disabled = false;
+      dom.generate.disabled = false;
+      loadModels();
+    }
+  }
+
   async function init() {
     wire();
+    loadModels();
     try {
       state.info = await apiJson('/lens/info');
       state.liveVisits = state.info.visits || [];
       state.baseVisits = state.liveVisits;
       state.visits = state.liveVisits;
       fillLayerSelects(state.info.num_layers || 24);
+      if (state.info.chat === false) {
+        // A model with no chat format only continues text.
+        dom.rawMode.checked = true;
+        dom.rawMode.disabled = true;
+        dom.rawMode.parentElement.title = 'this model has no chat format: it continues the text you give it';
+        if (dom.prompt.value === dom.prompt.defaultValue) dom.prompt.value = 'The capital of France is';
+      }
+      renderSettings();
       dom.modelName.textContent =
         state.info.name +
         ' · ' +

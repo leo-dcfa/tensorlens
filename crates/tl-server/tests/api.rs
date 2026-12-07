@@ -130,7 +130,9 @@ async fn dashboard_assets_are_embedded() {
     let app = router(state());
     for (path, marker) in [
         ("/", "<!doctype html>"),
-        ("/app.js", "tensorlens dashboard"),
+        ("/app.js", "TensorLens dashboard"),
+        ("/logo.svg", "<svg"),
+        ("/favicon.ico", "<svg"),
         ("/style.css", ":root"),
     ] {
         let (status, bytes) = send(&app, get(path)).await;
@@ -791,6 +793,7 @@ async fn serve_refuses_a_public_socket_without_a_key() {
         host: "0.0.0.0".to_string(),
         port: 0,
         api_key: None,
+        without_key: false,
     };
     let result = tl_server::serve(Arc::new(mock()), config).await;
     let error = result.expect_err("serving 0.0.0.0 without a key must fail");
@@ -800,6 +803,7 @@ async fn serve_refuses_a_public_socket_without_a_key() {
         host: "127.0.0.1".to_string(),
         port: 0,
         api_key: None,
+        without_key: false,
     };
     assert!(tl_server::check_config(&loopback).is_ok());
 }
@@ -1237,6 +1241,7 @@ async fn an_empty_api_key_does_not_authenticate_anything() {
         host: "0.0.0.0".to_string(),
         port: 0,
         api_key: Some("   ".to_string()),
+        without_key: false,
     };
     assert!(tl_server::check_config(&public).is_err());
 }
@@ -1510,6 +1515,7 @@ async fn a_keyed_server_accepts_its_own_origin_on_a_public_name() {
             host: "0.0.0.0".to_string(),
             port: 8090,
             api_key: Some("secret".to_string()),
+            without_key: false,
         },
     );
     let app = router(state);
@@ -1558,6 +1564,7 @@ async fn a_keyed_server_accepts_its_own_origin_on_a_public_name() {
             host: "fd00::5".to_string(),
             port: 8090,
             api_key: Some("secret".to_string()),
+            without_key: false,
         },
     );
     let app = router(state);
@@ -1712,4 +1719,83 @@ async fn a_completion_returns_its_trace_when_asked() {
             String::from_utf8_lossy(&bytes)
         );
     }
+}
+
+#[tokio::test]
+async fn a_chat_request_carries_the_models_settings() {
+    let app = router(state());
+    let (_, bytes) = send(&app, get("/lens/info")).await;
+    let info = json(&bytes);
+    assert_eq!(info["settings"][0]["name"], "reasoning_effort");
+    assert_eq!(info["settings"][0]["default"], "high");
+    let chat = |extra: Value| {
+        let mut body =
+            json!({ "messages": [{ "role": "user", "content": "hi" }], "max_tokens": 2 });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        post("/v1/chat/completions", &body)
+    };
+    let (status, plain) = send(&app, chat(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, low) = send(&app, chat(json!({ "reasoning_effort": "low" }))).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&low));
+    // The setting reaches the template: the prompt the model read is longer by the effort line.
+    assert!(
+        json(&low)["usage"]["prompt_tokens"].as_u64()
+            > json(&plain)["usage"]["prompt_tokens"].as_u64()
+    );
+    let (status, _) = send(&app, chat(json!({ "reasoning_effort": null }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, bytes) = send(&app, chat(json!({ "reasoning_effort": "enormous" }))).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+#[tokio::test]
+async fn models_are_listed_and_switched() {
+    use tl_server::models::{ModelChoice, Models};
+    let choice = |name: &str, memory_bytes: u64| ModelChoice {
+        name: name.to_string(),
+        detail: "mock".to_string(),
+        memory_bytes,
+        loader: Arc::new(|| Ok(Arc::new(MockEngine::new()) as Arc<dyn tl_api::Engine>)),
+    };
+    let models = Models::new(
+        vec![choice("small", 1), choice("large", 64 << 30)],
+        "small",
+        Arc::new(MockEngine::new()),
+    )
+    .with_free_memory(|| Some(4 << 30));
+    let app = router(AppState::with_models(models, ServerConfig::default()));
+    let (status, bytes) = send(&app, get("/lens/models")).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = json(&bytes);
+    assert_eq!(listed["models"][0]["active"], true);
+    assert_eq!(listed["models"][1]["loaded"], false);
+    assert_eq!(listed["free_memory_bytes"], 4u64 << 30);
+
+    // The large model does not fit beside the small one, so the small one goes.
+    let (status, bytes) = send(&app, post("/lens/models", &json!({ "name": "large" }))).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let switched = json(&bytes);
+    assert_eq!(switched["active"], "large");
+    assert_eq!(switched["unloaded"], json!(["small"]));
+    assert_eq!(switched["models"][0]["loaded"], false);
+    assert_eq!(switched["models"][1]["active"], true);
+    // The server still answers, from the new model.
+    let (status, _) = send(&app, get("/lens/info")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send(&app, post("/lens/models", &json!({ "name": "missing" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

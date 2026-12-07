@@ -6,6 +6,7 @@
 
 mod error;
 pub mod mock;
+pub mod models;
 mod openai;
 mod routes;
 mod state;
@@ -37,6 +38,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/chat/completions", post(openai::chat_completions))
         .route("/v1/completions", post(openai::completions))
         .route("/lens/info", get(routes::info))
+        .route(
+            "/lens/models",
+            get(routes::list_models).post(routes::select_model),
+        )
         .route("/lens/ws", get(routes::ws))
         .route(
             "/lens/interventions",
@@ -60,6 +65,7 @@ pub fn router(state: AppState) -> Router {
         .route("/index.html", get(routes::index))
         .route("/app.js", get(routes::app_js))
         .route("/style.css", get(routes::style_css))
+        .route("/logo.svg", get(routes::logo_svg))
         .route("/favicon.ico", get(routes::favicon))
         .fallback(routes::not_found)
         .layer(
@@ -91,9 +97,26 @@ pub fn configured_key(config: &ServerConfig) -> Option<&str> {
 /// can reach the port can steer the model.
 pub fn check_config(config: &ServerConfig) -> anyhow::Result<()> {
     if configured_key(config).is_none() && !is_loopback_host(&config.host) {
-        anyhow::bail!(
-            "refusing to listen on non-loopback host {:?} without an API key: set one with --api-key or \
-             TENSORLENS_API_KEY, or bind to 127.0.0.1",
+        if !config.without_key {
+            anyhow::bail!(
+                "refusing to listen on non-loopback host {:?} without an API key: set one with --api-key or \
+                 TENSORLENS_API_KEY, bind to 127.0.0.1, or pass --without-key on a network you trust",
+                config.host
+            );
+        }
+        // The Host and Origin rules compare against one concrete name, so "every interface" cannot be open.
+        if config
+            .host
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_unspecified())
+        {
+            anyhow::bail!(
+                "--without-key needs one concrete address to serve (a tailnet address, say), not {:?}",
+                config.host
+            );
+        }
+        tracing::warn!(
+            "serving {} with no API key: every device that can reach it can run and steer the model",
             config.host
         );
     }
@@ -110,15 +133,20 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// Bind and serve until the process ends. Returns an error instead of binding when [`check_config`] refuses.
 pub async fn serve(engine: Arc<dyn Engine>, config: ServerConfig) -> anyhow::Result<()> {
+    serve_models(models::Models::single(engine), config).await
+}
+
+/// [`serve`] for a server that can switch between several models.
+pub async fn serve_models(models: models::Models, config: ServerConfig) -> anyhow::Result<()> {
     check_config(&config)?;
     let bind = config.bind_addr();
-    let state = AppState::new(engine, config);
+    let state = AppState::with_models(models, config);
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .map_err(|error| anyhow::anyhow!("cannot bind {bind}: {error}"))?;
     let address = listener.local_addr()?;
-    tracing::info!(%address, "tensorlens is listening");
+    tracing::info!(%address, "TensorLens is listening");
     axum::serve(listener, app)
         .await
         .map_err(|error| anyhow::anyhow!("the server stopped: {error}"))
@@ -135,7 +163,7 @@ fn is_public(method: &Method, path: &str) -> bool {
     *method == Method::GET
         && matches!(
             path,
-            "/" | "/index.html" | "/app.js" | "/style.css" | "/favicon.ico"
+            "/" | "/index.html" | "/app.js" | "/style.css" | "/logo.svg" | "/favicon.ico"
         )
 }
 
@@ -377,6 +405,24 @@ mod tests {
     }
 
     #[test]
+    fn an_open_address_must_be_asked_for_and_be_concrete() {
+        let open = |host: &str| ServerConfig {
+            host: host.to_string(),
+            port: 8090,
+            api_key: None,
+            without_key: true,
+        };
+        assert!(check_config(&open("100.64.0.7")).is_ok());
+        assert!(check_config(&open("0.0.0.0")).is_err());
+        assert!(check_config(&open("::")).is_err());
+        assert!(check_config(&ServerConfig {
+            without_key: false,
+            ..open("100.64.0.7")
+        })
+        .is_err());
+    }
+
+    #[test]
     fn non_loopback_without_key_is_refused() {
         let config = ServerConfig {
             host: "0.0.0.0".to_string(),
@@ -461,6 +507,7 @@ mod tests {
             host: "0.0.0.0".to_string(),
             api_key: Some("secret".to_string()),
             port: 8090,
+            without_key: false,
         };
         assert!(origin_is_allowed(
             &request("192.168.1.4:8090", Some("http://192.168.1.4:8090")),

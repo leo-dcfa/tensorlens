@@ -16,7 +16,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const URL_BASE = process.env.TENSORLENS_URL || 'http://127.0.0.1:8090';
 const CHROME = process.env.CHROME;
 const PORT = 9377;
-const WIDTH = 1180;
+const WIDTH = 1500;
 const HEIGHT = 1400;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -203,8 +203,13 @@ const hide = (selector, hidden) =>
 /** Move the pointer over the cell of `position` and `visit` in the token flow. */
 async function hover(browser, position, visit) {
   const point = await browser.run(`(() => {
-    const box = document.getElementById('flow').getBoundingClientRect();
-    return { x: box.left + 118 + ${position} * 16 + 8, y: box.top + 64 + ${visit} * 10 + 5 };
+    const flow = document.getElementById('flow');
+    const box = flow.getBoundingClientRect();
+    const grid = flow.dataset;
+    return {
+      x: box.left + Number(grid.left) + (${position} + 0.5) * Number(grid.cellW),
+      y: box.top + Number(grid.header) + (${visit} + 0.5) * Number(grid.cellH),
+    };
   })()`);
   await browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
 }
@@ -213,7 +218,7 @@ async function open(browser) {
   await browser.send('Page.navigate', { url: URL_BASE + '/' });
   await sleep(300);
   // Room for the whole grid from the first frame, so the recorded region never changes size.
-  await browser.run(`document.getElementById('flow-wrap').style.minHeight = '560px'`);
+  await browser.run(`document.getElementById('flow-wrap').style.minHeight = '826px'`);
   for (let waited = 0; waited < 20000; waited += 100) {
     await sleep(100);
     const ready = await browser.run(
@@ -266,14 +271,14 @@ const scenes = {
       await sleep(1100);
     }
     await sleep(900);
-    await recording.finish(900);
+    await recording.finish(1000);
   },
 
   // Steering, then fewer loop passes, then back.
   async interventions(browser) {
     await open(browser);
     await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
-    await browser.run(hide('main > .grid-2:nth-of-type(1)', true));
+    await browser.run(hide('main > .stack', true));
     await browser.run(set('raw-mode', true));
     await browser.run(set('max-tokens', '14'));
     await browser.run(set('prompt', 'The capital of France is'));
@@ -312,11 +317,36 @@ const scenes = {
     await sleep(800);
     await generate(browser);
     await sleep(2200);
-    await recording.finish(900);
+    await recording.finish(1000);
   },
 };
 
-const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scenes);
+// Not a recording: one still of the whole page with a cell pinned, to check the layout (SNAPSHOT=path).
+scenes.snapshot = async (browser) => {
+  await open(browser);
+  await browser.run(set('max-tokens', '24'));
+  await browser.run(set('prompt', 'What is the capital of France?'));
+  await generate(browser);
+  await sleep(500);
+  await hover(browser, 20, 3);
+  const point = await browser.run(`(() => {
+    const flow = document.getElementById('flow');
+    const box = flow.getBoundingClientRect();
+    const grid = flow.dataset;
+    return { x: box.left + Number(grid.left) + 20.5 * Number(grid.cellW), y: box.top + Number(grid.header) + 3.5 * Number(grid.cellH) };
+  })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await browser.send('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
+  }
+  await sleep(800);
+  const shot = await browser.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(process.env.SNAPSHOT || 'snapshot.png', Buffer.from(shot.data, 'base64'));
+};
+
+const wanted = process.argv.slice(2).length
+  ? process.argv.slice(2)
+  : Object.keys(scenes).filter((name) => name !== 'snapshot');
 const browser = new Browser();
 try {
   await browser.start();

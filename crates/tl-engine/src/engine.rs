@@ -10,12 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Result as AnyResult};
 use parking_lot::Mutex;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use tl_api::{
-    ActiveIntervention, Candidate, ChatMessage, Engine, EngineError, ExpertHit, FinishReason,
-    GenerateRequest, GenerateSummary, Intervention, KernelSlot, LensEvent, ModelInfo, PassFilter,
-    Result, Sampling, Site, TensorInfo, TensorStats, TokenInfo, TokenPhase, VisitInfo, VisitTrace,
+    ActiveIntervention, ChatMessage, ChatSettings, Engine, EngineError, GenerateRequest,
+    GenerateSummary, Intervention, KernelSlot, LensEvent, ModelInfo, ModelSetting, PassFilter,
+    Result, Site, TensorInfo, TensorStats, TokenInfo,
 };
 
 use crate::chat::ChatRenderer;
@@ -30,19 +28,18 @@ use crate::inkling::profile;
 use crate::inkling::schedule::Schedule;
 use crate::inkling::state::RunState;
 use crate::ops::{self, MATMUL_IMPLEMENTATIONS};
+use crate::request::{self, internal, Driver, LastRequest, Shape};
+pub use crate::request::{MAX_STORED_BYTES, MAX_STORED_POSITIONS};
 use crate::tokenizer::TokenizerFile;
 
 /// The largest prompt read in one forward pass. Longer prompts are read in chunks of this many tokens.
 pub const PROMPT_CHUNK: usize = 256;
 
+/// The chat setting that says how much the model should think before it answers.
+const EFFORT_SETTING: &str = "reasoning_effort";
+
 /// The context limit this engine reports and enforces.
 pub const MAX_CONTEXT: u32 = 8192;
-
-/// The most token positions whose site activations are kept for `read_activation`.
-pub const MAX_STORED_POSITIONS: u32 = 4096;
-
-/// The most bytes of stored site activations (4 GiB).
-pub const MAX_STORED_BYTES: usize = 4 * 1024 * 1024 * 1024;
 
 /// Where the forward pass runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -91,17 +88,6 @@ pub struct EngineOptions {
     /// How many token positions of the last request keep their site activations readable
     /// (`None`: [`MAX_STORED_POSITIONS`]). Reads beyond it are `Invalid`; the request itself is unaffected.
     pub stored_positions: Option<u32>,
-}
-
-/// The three site activations of one visit, stored as `f16` bit patterns to halve their size.
-type StoredSites = [Vec<u16>; 3];
-
-/// What the last request left behind for `read_activation`.
-struct LastRequest {
-    positions: u32,
-    visits: usize,
-    width: usize,
-    sites: Vec<StoredSites>,
 }
 
 /// Request-independent state behind the engine's mutex.
@@ -241,6 +227,26 @@ impl InklingEngine {
         }
     }
 
+    /// The settings the chat template takes: its thinking effort, when it has one.
+    fn settings(&self) -> Vec<ModelSetting> {
+        let options = self.chat.effort_levels();
+        if options.is_empty() {
+            return Vec::new();
+        }
+        // The template's own default is 0.9, which it names "high".
+        let default = if options.iter().any(|level| level == "high") {
+            "high".to_string()
+        } else {
+            options[options.len() - 1].clone()
+        };
+        vec![ModelSetting {
+            name: EFFORT_SETTING.to_string(),
+            label: "thinking effort".to_string(),
+            options,
+            default,
+        }]
+    }
+
     /// The tokenizer behind the engine.
     pub fn tokenizer(&self) -> &TokenizerFile {
         &self.tokenizer
@@ -276,6 +282,8 @@ impl Engine for InklingEngine {
             experts_per_token: self.model.config.text.num_experts_per_tok as u16,
             attention_heads: self.model.config.text.num_attention_heads as u16,
             max_context: MAX_CONTEXT,
+            settings: self.settings(),
+            chat: true,
         }
     }
 
@@ -305,6 +313,39 @@ impl Engine for InklingEngine {
             .map_err(|error| EngineError::Invalid(format!("{error:#}")))
     }
 
+    fn render_chat_with(
+        &self,
+        messages: &[ChatMessage],
+        settings: &ChatSettings,
+    ) -> Result<String> {
+        let levels = self.chat.effort_levels();
+        let mut effort = None;
+        for (name, value) in settings {
+            if name != EFFORT_SETTING || levels.is_empty() {
+                return Err(EngineError::Unsupported(format!(
+                    "this model has no setting {name:?}"
+                )));
+            }
+            let known = match value {
+                serde_json::Value::String(level) => levels.contains(level),
+                serde_json::Value::Number(number) => number
+                    .as_f64()
+                    .is_some_and(|number| (0.0..=0.99).contains(&number)),
+                _ => false,
+            };
+            if !known {
+                return Err(EngineError::Invalid(format!(
+                    "{EFFORT_SETTING} must be one of {} or a number from 0 to 0.99, got {value}",
+                    levels.join(", ")
+                )));
+            }
+            effort = Some(value);
+        }
+        self.chat
+            .render_with(messages, effort)
+            .map_err(|error| EngineError::Invalid(format!("{error:#}")))
+    }
+
     fn stop_ids(&self) -> Vec<u32> {
         self.stop_ids.clone()
     }
@@ -314,28 +355,7 @@ impl Engine for InklingEngine {
         request: &GenerateRequest,
         sink: &mut dyn FnMut(LensEvent) -> ControlFlow<()>,
     ) -> Result<GenerateSummary> {
-        if request.prompt.is_empty() {
-            return Err(EngineError::Invalid(
-                "the prompt must not be empty".to_string(),
-            ));
-        }
-        // Sampling parameters the trait's contract cannot honour are refused rather than quietly changed: a
-        // nucleus of zero positions is not "keep the top token", it is a request the caller must spell out
-        // (temperature 0) instead.
-        let top_p = request.sampling.top_p;
-        if !top_p.is_finite() || top_p <= 0.0 || top_p > 1.0 {
-            return Err(EngineError::Invalid(format!(
-                "top_p must be in (0, 1], got {top_p}"
-            )));
-        }
-        let prompt_len = request.prompt.len();
-        let max_new = request.max_new_tokens as usize;
-        if prompt_len + max_new > MAX_CONTEXT as usize {
-            return Err(EngineError::Invalid(format!(
-                "the request needs {} tokens but the context limit is {MAX_CONTEXT}",
-                prompt_len + max_new
-            )));
-        }
+        request::check(request, MAX_CONTEXT as usize)?;
         // Snapshot the interventions and build this request's schedule and plan.
         let (active, schedule) = {
             let state = self.state.lock();
@@ -345,145 +365,40 @@ impl Engine for InklingEngine {
                 .map_err(|error| EngineError::Internal(format!("{error:#}")))?;
             (state.interventions.clone(), schedule)
         };
-        let compiled =
-            interventions::compile(&active, &self.model, &schedule.layers, &schedule.passes)
-                .map_err(|error| EngineError::Internal(format!("{error:#}")))?;
+        let compiled = interventions::compile(
+            &active,
+            self.model.hidden_size(),
+            &|id| self.model.unembedding_row(id),
+            &schedule.layers,
+            &schedule.passes,
+        )
+        .map_err(|error| EngineError::Internal(format!("{error:#}")))?;
         let plan = ForwardPlan {
             schedule: &schedule,
             interventions: &compiled,
             record: true,
             record_sublayers: false,
         };
-        let mut state = match &self.cuda {
+        let state = match &self.cuda {
             Some(cuda) => {
                 SequenceState::Cuda(cuda.new_state_for(schedule.len()).map_err(internal)?)
             }
             None => SequenceState::Cpu(self.model.new_state_for(schedule.len())),
         };
-        let mut storage = SiteStorage::new(
-            schedule.len(),
-            self.model.hidden_size(),
-            self.stored_positions,
-        );
-        // The previous request's activations stay readable until this one has produced its own.
-
-        let prompt_tokens: Vec<TokenInfo> = request
-            .prompt
-            .iter()
-            .map(|id| TokenInfo {
-                id: *id,
-                text: self.tokenizer.piece(*id),
-            })
-            .collect();
-        if sink(LensEvent::RequestStart {
-            request_id: request.request_id.clone(),
-            prompt: prompt_tokens.clone(),
-        })
-        .is_break()
-        {
-            return Ok(GenerateSummary {
-                generated: Vec::new(),
-                text: String::new(),
-                prompt_tokens: prompt_len as u32,
-                finish_reason: FinishReason::Cancelled,
-            });
-        }
-
-        let mut sampler = Sampler::new(&request.sampling);
-        let tracing_prompt = request.lens.trace_prompt;
-        let lens_top = request.lens.logit_lens_top_k as usize;
-        let next_top = request.lens.next_top_k as usize;
-        let started = std::time::Instant::now();
-        // 1. Read the prompt, in chunks, emitting a traced position when asked for prompt tracing.
-        let mut logits: Option<Vec<f32>> = None;
-        let mut read = 0usize;
-        while read < prompt_len {
-            let end = (read + PROMPT_CHUNK).min(prompt_len);
-            let chunk = &request.prompt[read..end];
-            let output = self.forward(chunk, &mut state, &plan).map_err(internal)?;
-            let rows = chunk.len();
-            if tracing_prompt {
-                let traces = self.traces(&output, rows, &schedule.infos, lens_top);
-                for position in 0..rows {
-                    let event = LensEvent::Token {
-                        request_id: request.request_id.clone(),
-                        position: (read + position) as u32,
-                        phase: TokenPhase::Prompt,
-                        token: prompt_tokens[read + position].clone(),
-                        visits: traces[position].clone(),
-                        next: candidates(
-                            &output.logits[position * self.model.vocabulary()
-                                ..(position + 1) * self.model.vocabulary()],
-                            next_top,
-                            &self.tokenizer,
-                        ),
-                    };
-                    if sink(event).is_break() {
-                        return Ok(GenerateSummary {
-                            generated: Vec::new(),
-                            text: String::new(),
-                            prompt_tokens: prompt_len as u32,
-                            finish_reason: FinishReason::Cancelled,
-                        });
-                    }
-                }
-            }
-            storage.push(&output, read)?;
-            logits = Some(output.logits[(rows - 1) * self.model.vocabulary()..].to_vec());
-            read = end;
-        }
-        let prompt_seconds = started.elapsed().as_secs_f32();
-        let generation_started = std::time::Instant::now();
-
-        // 2. Generate, one token at a time, with the cached state.
-        let mut generated: Vec<u32> = Vec::new();
-        let mut finish = FinishReason::Length;
-        let mut next = sampler.pick(logits.as_ref().expect("the prompt was read"));
-        for (position, step) in (prompt_len..).zip(0..max_new) {
-            if request.stop_ids.contains(&next) || self.stop_ids.contains(&next) {
-                finish = FinishReason::Stop;
-                break;
-            }
-            let output = self.forward(&[next], &mut state, &plan).map_err(internal)?;
-            generated.push(next);
-            storage.push(&output, position)?;
-            let row = &output.logits[..self.model.vocabulary()];
-            let traces = self.traces(&output, 1, &schedule.infos, lens_top);
-            let event = LensEvent::Token {
-                request_id: request.request_id.clone(),
-                position: position as u32,
-                phase: TokenPhase::Generated,
-                token: TokenInfo {
-                    id: next,
-                    text: self.tokenizer.piece(next),
-                },
-                visits: traces.into_iter().next().unwrap_or_default(),
-                next: candidates(row, next_top, &self.tokenizer),
-            };
-            let outcome = sink(event);
-            let sampled = sampler.pick(row);
-            if outcome.is_break() {
-                finish = FinishReason::Cancelled;
-                break;
-            }
-            next = sampled;
-            if step + 1 == max_new {
-                finish = FinishReason::Length;
-                break;
-            }
-        }
-        let generation_seconds = generation_started.elapsed().as_secs_f32();
-        let text = self
-            .tokenizer
-            .decode(&generated)
-            .unwrap_or_else(|_| String::new());
-        let summary = GenerateSummary {
-            generated,
-            text,
-            prompt_tokens: prompt_len as u32,
-            finish_reason: finish,
+        let shape = Shape {
+            tokenizer: &self.tokenizer,
+            vocabulary: self.model.vocabulary(),
+            width: self.model.hidden_size(),
+            visits: &schedule.infos,
+            stop_ids: &self.stop_ids,
+            stored_positions: self.stored_positions,
         };
-        self.state.lock().last = storage.finish();
+        let mut driver = InklingDriver {
+            engine: self,
+            state,
+            plan,
+        };
+        let summary = request::run(request, sink, &shape, &mut driver)?;
         if profile::enabled() {
             eprintln!("{}", profile::report());
         }
@@ -499,14 +414,6 @@ impl Engine for InklingEngine {
                 }
             }
         }
-        let _ = sink(LensEvent::RequestEnd {
-            request_id: request.request_id.clone(),
-            prompt_tokens: prompt_len as u32,
-            generated_tokens: summary.generated.len() as u32,
-            prompt_seconds,
-            generation_seconds,
-            finish_reason: finish,
-        });
         Ok(summary)
     }
 
@@ -536,41 +443,7 @@ impl Engine for InklingEngine {
     }
 
     fn read_activation(&self, visit: u16, site: Site, position: u32) -> Result<Vec<f32>> {
-        let state = self.state.lock();
-        let last = state.last.as_ref().ok_or_else(|| {
-            EngineError::Invalid("no request has run yet, so there is nothing to read".to_string())
-        })?;
-        if visit as usize >= last.visits {
-            return Err(EngineError::Invalid(format!(
-                "visit {visit} is out of range, the last request had {} visits",
-                last.visits
-            )));
-        }
-        if position >= last.positions {
-            return Err(EngineError::Invalid(format!(
-                "position {position} is out of range, the last request had {} positions ({} visits, width {}, stored {} values)",
-                last.positions,
-                last.visits,
-                last.width,
-                last.sites.first().map(|s| s[0].len()).unwrap_or(0)
-            )));
-        }
-        let index = match site {
-            Site::ResidPre => 0,
-            Site::AttnOut => 1,
-            Site::MlpOut => 2,
-        };
-        let stored = &last.sites[visit as usize][index];
-        if stored.is_empty() {
-            return Err(EngineError::Invalid(
-                "this request's activations were too large to keep".to_string(),
-            ));
-        }
-        let start = position as usize * last.width;
-        Ok(stored[start..start + last.width]
-            .iter()
-            .map(|bits| half::f16::from_bits(*bits).to_f32())
-            .collect())
+        request::read_activation(self.state.lock().last.as_ref(), visit, site, position)
     }
 
     fn kernels(&self) -> Vec<KernelSlot> {
@@ -666,280 +539,41 @@ impl InklingEngine {
             .map(|_| flat.by_ref().take(visits).collect())
             .collect())
     }
+}
 
-    /// The per-visit traces of the `rows` positions a forward produced.
-    fn traces(
-        &self,
-        output: &ForwardOutput,
+/// One request on the Inkling model: its sequence state and its plan.
+struct InklingDriver<'a> {
+    engine: &'a InklingEngine,
+    state: SequenceState,
+    plan: ForwardPlan<'a>,
+}
+
+impl Driver for InklingDriver<'_> {
+    fn forward(&mut self, ids: &[u32]) -> AnyResult<ForwardOutput> {
+        self.engine.forward(ids, &mut self.state, &self.plan)
+    }
+
+    fn lens(
+        &mut self,
+        residuals: &[Vec<f32>],
         rows: usize,
-        infos: &[VisitInfo],
-        lens_top: usize,
-    ) -> Vec<Vec<VisitTrace>> {
-        let residuals: Vec<Vec<f32>> = output
-            .visits
-            .iter()
-            .map(|record| record.resid_pre.clone())
-            .collect();
-        let lens_candidates = match (&self.cuda, lens_top > 0) {
-            (_, false) => Vec::new(),
-            (Some(cuda), true) => self
-                .cuda_lens(cuda, &residuals, rows, lens_top)
+        top: usize,
+    ) -> Vec<Vec<Vec<lens::LensCandidate>>> {
+        match &self.engine.cuda {
+            Some(cuda) => self
+                .engine
+                .cuda_lens(cuda, residuals, rows, top)
                 .unwrap_or_else(|error| {
                     tracing::warn!("the GPU lens failed: {error:#}");
                     Vec::new()
                 }),
-            (None, true) => lens::lens(&self.model, &residuals, rows, lens_top).unwrap_or_default(),
-        };
-        let mut traces = vec![Vec::with_capacity(output.visits.len()); rows];
-        for (position, row_traces) in traces.iter_mut().enumerate() {
-            for (visit, record) in output.visits.iter().enumerate() {
-                let lens = lens_candidates
-                    .get(position)
-                    .and_then(|visits| visits.get(visit))
-                    .map(|candidates| {
-                        candidates
-                            .iter()
-                            .map(|(id, prob)| Candidate {
-                                token: TokenInfo {
-                                    id: *id,
-                                    text: self.tokenizer.piece(*id),
-                                },
-                                prob: *prob,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                row_traces.push(VisitTrace {
-                    visit: infos
-                        .get(visit)
-                        .map(|info| info.visit)
-                        .unwrap_or(visit as u16),
-                    resid_norm: record.resid_norm.get(position).copied().unwrap_or(0.0),
-                    attn_norm: record.attn_norm.get(position).copied().unwrap_or(0.0),
-                    mlp_norm: record.mlp_norm.get(position).copied().unwrap_or(0.0),
-                    experts: record
-                        .experts
-                        .get(position)
-                        .map(|hits| {
-                            let mut hits: Vec<ExpertHit> = hits
-                                .iter()
-                                .map(|(expert, weight)| ExpertHit {
-                                    expert: *expert,
-                                    weight: *weight,
-                                })
-                                .collect();
-                            hits.sort_by(|a, b| b.weight.total_cmp(&a.weight));
-                            hits
-                        })
-                        .unwrap_or_default(),
-                    lens,
-                    intervened: record.intervened.get(position).copied().unwrap_or(false),
-                });
-            }
-        }
-        traces
-    }
-}
-
-/// The site activations of the last request, kept as `f16` and bounded in size.
-struct SiteStorage {
-    visits: usize,
-    width: usize,
-    /// Positions kept (never more than `cap`).
-    positions: usize,
-    /// Positions received, capped only by the request: the order check uses this, so a request longer than
-    /// the cap keeps running (it just stops storing).
-    received: usize,
-    /// How many positions may be kept.
-    cap: usize,
-    resid: Vec<Vec<u16>>,
-    attn: Vec<Vec<u16>>,
-    mlp: Vec<Vec<u16>>,
-    bytes: usize,
-}
-
-impl SiteStorage {
-    fn new(visits: usize, width: usize, cap: usize) -> Self {
-        Self {
-            visits,
-            width,
-            positions: 0,
-            received: 0,
-            cap,
-            resid: vec![Vec::new(); visits],
-            attn: vec![Vec::new(); visits],
-            mlp: vec![Vec::new(); visits],
-            bytes: 0,
+            None => lens::lens(&self.engine.model, residuals, rows, top).unwrap_or_default(),
         }
     }
 
-    /// Append one forward's site activations, starting at sequence position `offset`.
-    fn push(&mut self, output: &ForwardOutput, offset: usize) -> Result<()> {
-        let rows = output
-            .visits
-            .first()
-            .map(|record| record.resid_norm.len())
-            .unwrap_or(0);
-        // The order check is against what the request has *received*, not what has been kept: once the cap
-        // is full a long request keeps calling with new offsets, which are perfectly in order.
-        if offset != self.received {
-            return Err(EngineError::Invalid(format!(
-                "site storage received position {offset} out of order (expected {})",
-                self.received
-            )));
-        }
-        self.received = offset + rows;
-        // Keep the first `cap` positions and stop; the request itself is unaffected.
-        let room = self.cap.saturating_sub(self.positions);
-        let bytes_per_position = self.visits * self.width * 3 * std::mem::size_of::<u16>();
-        let by_bytes = MAX_STORED_BYTES
-            .saturating_sub(self.bytes)
-            .checked_div(bytes_per_position.max(1))
-            .unwrap_or(0);
-        let keep = rows.min(room).min(by_bytes);
-        if keep == 0 {
-            return Ok(());
-        }
-        for (visit, record) in output.visits.iter().enumerate() {
-            for (slot, values) in [
-                (&mut self.resid, &record.resid_pre),
-                (&mut self.attn, &record.attn_out),
-                (&mut self.mlp, &record.mlp_out),
-            ] {
-                slot[visit].extend(
-                    values[..keep * self.width]
-                        .iter()
-                        .map(|value| half::f16::from_f32(*value).to_bits()),
-                );
-            }
-        }
-        self.positions += keep;
-        self.bytes += keep * bytes_per_position;
-        Ok(())
+    fn finished(&mut self, last: Option<LastRequest>) {
+        self.engine.state.lock().last = last;
     }
-
-    fn finish(self) -> Option<LastRequest> {
-        if self.positions == 0 {
-            return None;
-        }
-        let mut resid = self.resid.into_iter();
-        let mut attn = self.attn.into_iter();
-        let mut mlp = self.mlp.into_iter();
-        let sites: Vec<StoredSites> = (0..self.visits)
-            .map(|_| {
-                [
-                    resid.next().unwrap_or_default(),
-                    attn.next().unwrap_or_default(),
-                    mlp.next().unwrap_or_default(),
-                ]
-            })
-            .collect();
-        Some(LastRequest {
-            positions: self.positions as u32,
-            visits: self.visits,
-            width: self.width,
-            sites,
-        })
-    }
-}
-
-/// The top-`k` next-token candidates of one logit row, softmax probabilities, strongest first.
-fn candidates(logits: &[f32], k: usize, tokenizer: &TokenizerFile) -> Vec<Candidate> {
-    if k == 0 || logits.is_empty() {
-        return Vec::new();
-    }
-    let top = lens::top_k_ids(logits, k);
-    let max = top.first().map(|(_, value)| *value).unwrap_or(0.0);
-    let mass: f32 = logits.iter().map(|value| (*value - max).exp()).sum();
-    top.into_iter()
-        .map(|(id, value)| Candidate {
-            token: TokenInfo {
-                id,
-                text: tokenizer.piece(id),
-            },
-            prob: (value - max).exp() / mass,
-        })
-        .collect()
-}
-
-/// Sampling from a soft-capped logit row.
-struct Sampler {
-    temperature: f32,
-    top_p: f32,
-    rng: Option<StdRng>,
-}
-
-impl Sampler {
-    fn new(sampling: &Sampling) -> Self {
-        let temperature = if sampling.temperature.is_finite() && sampling.temperature > 0.0 {
-            sampling.temperature
-        } else {
-            0.0
-        };
-        // `generate` refuses anything outside (0, 1]; this keeps the sampler sane when it is built directly.
-        let top_p = if sampling.top_p.is_finite() && sampling.top_p > 0.0 {
-            sampling.top_p.min(1.0)
-        } else {
-            1.0
-        };
-        Self {
-            temperature,
-            top_p,
-            // A caller who gives no seed gets a fresh draw from the OS, so "sample it again" really samples
-            // again; a caller who gives one gets the same sequence every time.
-            rng: (temperature > 0.0)
-                .then(|| StdRng::seed_from_u64(sampling.seed.unwrap_or_else(rand::random))),
-        }
-    }
-
-    /// The next token id.
-    fn pick(&mut self, logits: &[f32]) -> u32 {
-        if self.temperature <= 0.0 {
-            let mut best = (f32::NEG_INFINITY, 0u32);
-            for (index, value) in logits.iter().enumerate() {
-                if *value > best.0 {
-                    best = (*value, index as u32);
-                }
-            }
-            return best.1;
-        }
-        // Temperature, then top-p on the sorted distribution, then one draw.
-        let scale = 1.0 / self.temperature;
-        let scaled: Vec<f32> = logits.iter().map(|value| value * scale).collect();
-        let max = scaled.iter().fold(f32::NEG_INFINITY, |a, b| a.max(*b));
-        let exps: Vec<f32> = scaled.iter().map(|value| (value - max).exp()).collect();
-        let total: f32 = exps.iter().sum();
-        let mut order: Vec<u32> = (0..exps.len() as u32).collect();
-        order.sort_unstable_by(|a, b| exps[*b as usize].total_cmp(&exps[*a as usize]));
-        let mut kept = 0usize;
-        let mut mass = 0.0f32;
-        for id in &order {
-            mass += exps[*id as usize] / total;
-            kept += 1;
-            if mass >= self.top_p {
-                break;
-            }
-        }
-        order.truncate(kept.max(1));
-        let nucleus: Vec<f32> = order.iter().map(|id| exps[*id as usize]).collect();
-        let nucleus_mass: f32 = nucleus.iter().sum();
-        let rng = self
-            .rng
-            .get_or_insert_with(|| StdRng::seed_from_u64(0x5EED_1234));
-        let draw = rng.random::<f32>() * nucleus_mass;
-        let mut running = 0.0f32;
-        for (index, weight) in nucleus.iter().enumerate() {
-            running += *weight;
-            if running >= draw {
-                return order[index];
-            }
-        }
-        *order.last().unwrap_or(&0)
-    }
-}
-
-fn internal(error: anyhow::Error) -> EngineError {
-    EngineError::Internal(format!("{error:#}"))
 }
 
 /// Reject interventions this model could never apply.
@@ -1077,102 +711,4 @@ fn validate(intervention: &Intervention, config: &ModelConfig) -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::inkling::layer::VisitRecord;
-    use crate::inkling::model::ForwardOutput;
-
-    /// A forward output with `visits` visits of `rows` positions of width `width`, whose residuals carry the
-    /// absolute position so the stored window can be checked.
-    fn output(visits: usize, rows: usize, width: usize, first_position: usize) -> ForwardOutput {
-        let records = (0..visits)
-            .map(|_| VisitRecord {
-                resid_norm: vec![0.0; rows],
-                attn_norm: vec![0.0; rows],
-                mlp_norm: vec![0.0; rows],
-                resid_pre: (0..rows)
-                    .flat_map(|row| {
-                        let value = (first_position + row) as f32;
-                        std::iter::repeat_n(value, width)
-                    })
-                    .collect(),
-                attn_out: vec![1.0; rows * width],
-                mlp_out: vec![2.0; rows * width],
-                experts: vec![Vec::new(); rows],
-                intervened: vec![false; rows],
-                closed_blocks: 0,
-                sublayers: None,
-            })
-            .collect();
-        ForwardOutput {
-            hidden: Vec::new(),
-            logits: Vec::new(),
-            visits: records,
-        }
-    }
-
-    #[test]
-    fn site_storage_keeps_the_first_positions() {
-        let mut storage = SiteStorage::new(2, 4, MAX_STORED_POSITIONS as usize);
-        // Two pushes that together run past the 4096-position cap: the first 4096 positions are kept and
-        // the rest are dropped, rather than the whole request being discarded.
-        storage.push(&output(2, 3000, 4, 0), 0).unwrap();
-        storage.push(&output(2, 2000, 4, 3000), 3000).unwrap();
-        // A push past a full storage is still in order and must be accepted (it keeps nothing).
-        storage.push(&output(2, 1, 4, 5000), 5000).unwrap();
-        let last = storage.finish().expect("the first positions are kept");
-        assert_eq!(last.positions, MAX_STORED_POSITIONS);
-        assert_eq!(last.sites[0][0].len(), MAX_STORED_POSITIONS as usize * 4);
-        // The last kept position is 4095, so a read at 4095 is inside the window and 4096 is not.
-        let tail = &last.sites[0][0][(MAX_STORED_POSITIONS as usize - 1) * 4..];
-        // The marker is the absolute position, stored as f16 (so 4095 rounds to the nearest f16).
-        assert_eq!(tail[0], half::f16::from_f32(4095.0).to_bits());
-        // A request that never produced a token keeps nothing, and `read_activation` says so.
-        let empty = SiteStorage::new(2, 4, MAX_STORED_POSITIONS as usize).finish();
-        assert!(empty.is_none());
-    }
-
-    #[test]
-    fn site_storage_accepts_a_long_request_past_its_cap() {
-        // A tiny cap driven the way generation drives it: one row at a time, far past the cap.
-        let mut storage = SiteStorage::new(2, 4, 8);
-        for position in 0..64 {
-            storage
-                .push(&output(2, 1, 4, position), position)
-                .unwrap_or_else(|error| panic!("push at {position} failed: {error}"));
-        }
-        let last = storage.finish().expect("the first positions are kept");
-        assert_eq!(last.positions, 8);
-        assert_eq!(last.sites[0][0].len(), 8 * 4);
-        // Out-of-order input is still refused.
-        let mut storage = SiteStorage::new(2, 4, 8);
-        storage.push(&output(2, 1, 4, 0), 0).unwrap();
-        assert!(storage.push(&output(2, 1, 4, 0), 2).is_err());
-    }
-
-    #[test]
-    fn sampling_without_a_seed_draws_a_fresh_stream() {
-        // Compare long runs, not one draw: two independent streams agreeing on 32 consecutive draws is a
-        // 64^-32 event, while a single draw agrees about once in 64.
-        let sampler = |seed: Option<u64>| {
-            Sampler::new(&Sampling {
-                temperature: 1.0,
-                top_p: 1.0,
-                seed,
-            })
-        };
-        let logits: Vec<f32> = (0..64).map(|index| index as f32 * 0.01).collect();
-        let draw =
-            |sampler: &mut Sampler| (0..32).map(|_| sampler.pick(&logits)).collect::<Vec<_>>();
-        let mut a = sampler(None);
-        let mut b = sampler(None);
-        assert_ne!(draw(&mut a), draw(&mut b), "two unseeded streams agreed");
-        // A seed reproduces the whole stream.
-        let mut c = sampler(Some(11));
-        let mut d = sampler(Some(11));
-        assert_eq!(draw(&mut c), draw(&mut d));
-    }
 }

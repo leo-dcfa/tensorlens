@@ -13,6 +13,8 @@ use rayon::prelude::*;
 pub enum Format {
     /// 32-bit IEEE float.
     F32,
+    /// 16-bit IEEE half float.
+    F16,
     /// 16-bit brain float (the upper half of an `f32`).
     Bf16,
     /// 8-bit E4M3 float (`float8_e4m3fn`).
@@ -26,6 +28,7 @@ impl Format {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "F32" => Some(Format::F32),
+            "F16" => Some(Format::F16),
             "BF16" => Some(Format::Bf16),
             "F8_E4M3" => Some(Format::F8E4M3),
             "U8" | "I8" => Some(Format::U8),
@@ -37,7 +40,7 @@ impl Format {
     pub fn size(self) -> usize {
         match self {
             Format::F32 => 4,
-            Format::Bf16 => 2,
+            Format::F16 | Format::Bf16 => 2,
             Format::F8E4M3 | Format::U8 => 1,
         }
     }
@@ -46,6 +49,7 @@ impl Format {
     pub fn name(self) -> &'static str {
         match self {
             Format::F32 => "F32",
+            Format::F16 => "F16",
             Format::Bf16 => "BF16",
             Format::F8E4M3 => "F8_E4M3",
             Format::U8 => "U8",
@@ -117,6 +121,11 @@ pub fn decode_dense(bytes: &[u8], format: Format, count: usize) -> Result<Vec<f3
         Format::F32 => {
             for chunk in bytes[..needed].as_chunks::<4>().0 {
                 out.push(f32::from_le_bytes(*chunk));
+            }
+        }
+        Format::F16 => {
+            for chunk in bytes[..needed].as_chunks::<2>().0 {
+                out.push(half::f16::from_bits(u16::from_le_bytes(*chunk)).to_f32());
             }
         }
         Format::Bf16 => {

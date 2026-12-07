@@ -3,12 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>tensorlens</title>
+<title>TensorLens</title>
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header class="topbar">
-  <h1>tensorlens</h1>
+  <img class="logo" src="/logo.svg" alt="" width="26" height="26">
+  <h1>TensorLens</h1>
+  <select id="model-select" title="the model in use" hidden></select>
   <span id="model-name" class="muted">…</span>
   <span id="conn" class="pill pill-wait">connecting</span>
   <button id="key-button" class="ghost" hidden>set API key</button>
@@ -22,6 +25,7 @@
     <div class="row controls">
       <label>max tokens <input id="max-tokens" type="number" min="1" max="512" value="24"></label>
       <label class="check"><input id="raw-mode" type="checkbox"> raw completion</label>
+      <span id="model-settings" class="settings"></span>
       <button id="generate" class="primary">Generate</button>
       <button id="stop" disabled>Stop</button>
       <span id="status" class="muted"></span>
@@ -55,7 +59,7 @@
     </div>
   </section>
 
-  <div class="grid-2">
+  <div class="stack">
     <section class="panel">
       <div class="row">
         <strong>cell detail</strong>

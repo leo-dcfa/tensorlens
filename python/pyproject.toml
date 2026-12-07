@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tensorlens"
 version = "0.0.1"
-description = "Python client for a running tensorlens engine: traces, activations, interventions, kernels"
+description = "Python client for a running TensorLens engine: traces, activations, interventions, kernels"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "Apache-2.0" }

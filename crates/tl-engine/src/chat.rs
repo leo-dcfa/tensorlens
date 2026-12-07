@@ -58,8 +58,37 @@ impl ChatRenderer {
         &self.source
     }
 
+    /// The thinking-effort levels the template names, weakest first, if it takes `reasoning_effort`.
+    ///
+    /// Read from the template's own `effort_map`, so the engine offers exactly what the model was given.
+    pub fn effort_levels(&self) -> Vec<String> {
+        let Some(start) = self.source.find("effort_map = {") else {
+            return Vec::new();
+        };
+        let body = &self.source[start + "effort_map = {".len()..];
+        let Some(end) = body.find('}') else {
+            return Vec::new();
+        };
+        body[..end]
+            .split(',')
+            .filter_map(|pair| pair.split(':').next())
+            .map(|name| name.trim().trim_matches('"').to_string())
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
     /// Render `messages` and open the assistant turn.
     pub fn render(&self, messages: &[ChatMessage]) -> Result<String> {
+        self.render_with(messages, None)
+    }
+
+    /// [`ChatRenderer::render`] with a thinking effort: one of [`ChatRenderer::effort_levels`] or a number
+    /// the template accepts. `None` leaves the template's own default.
+    pub fn render_with(
+        &self,
+        messages: &[ChatMessage],
+        reasoning_effort: Option<&serde_json::Value>,
+    ) -> Result<String> {
         if messages.is_empty() {
             bail!("a chat request needs at least one message");
         }
@@ -86,6 +115,7 @@ impl ChatRenderer {
             .render(minijinja::context! {
                 messages => messages,
                 add_generation_prompt => true,
+                reasoning_effort => reasoning_effort.map(Value::from_serialize),
             })
             .map_err(|error| anyhow::anyhow!("{error:#}"))
             .context("rendering the chat template")?;

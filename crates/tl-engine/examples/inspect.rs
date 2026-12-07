@@ -69,6 +69,11 @@ fn dense_stats(bytes: &[u8], format: Format, elements: usize) -> Stats {
                 stats.push(f32::from_le_bytes(*chunk));
             }
         }
+        Format::F16 => {
+            for chunk in bytes[..elements * 2].as_chunks::<2>().0 {
+                stats.push(half::f16::from_bits(u16::from_le_bytes(*chunk)).to_f32());
+            }
+        }
         Format::Bf16 => {
             for chunk in bytes[..elements * 2].as_chunks::<2>().0 {
                 stats.push(bf16_to_f32(u16::from_le_bytes(*chunk)));

@@ -1,5 +1,6 @@
 //! Shared server state: the engine behind a queue, the live event feed and the configuration.
 
+use crate::models::Models;
 use std::sync::Arc;
 use std::time::Duration;
 use tl_api::{Engine, LensEvent, ModelInfo};
@@ -25,6 +26,9 @@ pub struct ServerConfig {
     pub port: u16,
     /// When set, every route except `/healthz` and the dashboard assets needs it.
     pub api_key: Option<String>,
+    /// Serve a non-loopback address with no key. Only for a private network whose every device is trusted
+    /// (a tailnet, say): anyone who can reach the port can run and steer the model.
+    pub without_key: bool,
 }
 
 impl Default for ServerConfig {
@@ -33,6 +37,7 @@ impl Default for ServerConfig {
             host: DEFAULT_HOST.to_string(),
             port: DEFAULT_PORT,
             api_key: None,
+            without_key: false,
         }
     }
 }
@@ -51,11 +56,10 @@ impl ServerConfig {
 /// Everything a handler needs. Cheap to clone; every clone shares the same engine and queue.
 #[derive(Clone)]
 pub struct AppState {
-    engine: Arc<dyn Engine>,
+    models: Arc<Models>,
     config: ServerConfig,
     events: broadcast::Sender<LensEvent>,
     gate: Arc<tokio::sync::Mutex<()>>,
-    info: Arc<ModelInfo>,
     client_stall: Duration,
     ws_send_timeout: Duration,
     stream_buffer: usize,
@@ -63,14 +67,17 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(engine: Arc<dyn Engine>, config: ServerConfig) -> Self {
-        let info = Arc::new(engine.info());
+        Self::with_models(Models::single(engine), config)
+    }
+
+    /// A server that can switch between several models.
+    pub fn with_models(models: Models, config: ServerConfig) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         Self {
-            engine,
+            models: Arc::new(models),
             config,
             events,
             gate: Arc::new(tokio::sync::Mutex::new(())),
-            info,
             client_stall: DEFAULT_CLIENT_STALL,
             ws_send_timeout: DEFAULT_WS_SEND_TIMEOUT,
             stream_buffer: DEFAULT_STREAM_BUFFER,
@@ -107,15 +114,20 @@ impl AppState {
         self.stream_buffer
     }
 
-    pub fn engine(&self) -> &Arc<dyn Engine> {
-        &self.engine
+    /// The active model.
+    pub fn engine(&self) -> Arc<dyn Engine> {
+        self.models.engine()
     }
 
-    /// The model as it was when the server started. The static facts (name, sizes, limits) never change; the
+    pub fn models(&self) -> &Arc<Models> {
+        &self.models
+    }
+
+    /// The active model as it was when it became active. The static facts (name, sizes, limits) never change; the
     /// visit schedule can, when an intervention loops the core a different number of times, so `/lens/info`
     /// answers from `engine().info()` instead and this snapshot is only for those static facts.
-    pub fn info(&self) -> &ModelInfo {
-        &self.info
+    pub fn info(&self) -> Arc<ModelInfo> {
+        self.models.info()
     }
 
     pub fn config(&self) -> &ServerConfig {

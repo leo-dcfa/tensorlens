@@ -503,6 +503,54 @@ pub fn softmax_in_place(values: &mut [f32]) {
     }
 }
 
+/// The error function, to about 1e-15: the Taylor series near zero, the continued fraction of `erfc`
+/// further out.
+pub fn erf(x: f64) -> f64 {
+    let magnitude = x.abs();
+    if magnitude < 2.0 {
+        // erf(x) = 2/sqrt(pi) * sum_n (-1)^n x^(2n+1) / (n! (2n+1))
+        let mut term = magnitude;
+        let mut sum = magnitude;
+        for n in 1..60 {
+            term *= -magnitude * magnitude / n as f64;
+            sum += term / (2 * n + 1) as f64;
+        }
+        return (sum * std::f64::consts::FRAC_2_SQRT_PI).copysign(x);
+    }
+    if magnitude > 6.0 {
+        return 1.0f64.copysign(x);
+    }
+    // erfc(x) = exp(-x^2)/sqrt(pi) / (x + (1/2)/(x + 1/(x + (3/2)/(x + ...)))), evaluated from the tail.
+    let mut fraction = magnitude;
+    for k in (1..=80).rev() {
+        fraction = magnitude + (k as f64 / 2.0) / fraction;
+    }
+    let erfc = (-magnitude * magnitude).exp() / (fraction * std::f64::consts::PI.sqrt());
+    (1.0 - erfc).copysign(x)
+}
+
+/// The exact GELU, `x * Phi(x)`.
+pub fn gelu(x: f32) -> f32 {
+    let x = f64::from(x);
+    (0.5 * x * (1.0 + erf(x * std::f64::consts::FRAC_1_SQRT_2))) as f32
+}
+
+/// Layer norm over the last axis: `(x - mean) / sqrt(variance + eps) * weight + bias`.
+pub fn layer_norm(x: &[f32], dim: usize, weight: &[f32], bias: &[f32], eps: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(x.len());
+    for row in x.chunks_exact(dim) {
+        let mean = row.iter().sum::<f32>() / dim as f32;
+        let variance = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / dim as f32;
+        let scale = 1.0 / (variance + eps).sqrt();
+        out.extend(
+            row.iter()
+                .zip(weight.iter().zip(bias))
+                .map(|(v, (w, b))| (v - mean) * scale * w + b),
+        );
+    }
+    out
+}
+
 /// The L2 norm of a slice.
 pub fn l2_norm(values: &[f32]) -> f32 {
     values.iter().map(|v| v * v).sum::<f32>().sqrt()
@@ -511,6 +559,40 @@ pub fn l2_norm(values: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erf_and_gelu_match_known_values() {
+        // Reference values to 15 digits.
+        for (x, expected) in [
+            (0.0, 0.0),
+            (0.5, 0.520_499_877_813_046_5),
+            (1.0, 0.842_700_792_949_714_9),
+            (1.999, 0.995_301_556_651_370_5),
+            (2.001, 0.995_342_890_718_524_7),
+            (2.0, 0.995_322_265_018_952_7),
+            (3.0, 0.999_977_909_503_001_4),
+            (5.0, 0.999_999_999_998_462_5),
+        ] {
+            assert!((erf(x) - expected).abs() < 1e-13, "erf({x}) = {}", erf(x));
+            assert!((erf(-x) + expected).abs() < 1e-13);
+        }
+        assert!((gelu(1.0) - 0.841_344_8).abs() < 1e-6);
+        assert!((gelu(-1.0) + 0.158_655_25).abs() < 1e-6);
+        assert_eq!(gelu(0.0), 0.0);
+        assert!(gelu(-20.0).abs() < 1e-12);
+        assert_eq!(gelu(20.0), 20.0);
+    }
+
+    #[test]
+    fn layer_norm_centres_scales_and_shifts() {
+        let out = layer_norm(&[1.0, 2.0, 3.0, 4.0], 4, &[1.0; 4], &[0.0; 4], 0.0);
+        let expected = [-1.341_640_8, -0.447_213_6, 0.447_213_6, 1.341_640_8];
+        for (got, want) in out.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-6);
+        }
+        let shifted = layer_norm(&[1.0, 3.0], 2, &[2.0, 2.0], &[1.0, 1.0], 0.0);
+        assert_eq!(shifted, vec![-1.0, 3.0]);
+    }
 
     #[test]
     fn matrix_products_agree() {

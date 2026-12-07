@@ -77,7 +77,34 @@ pub struct ModelInfo {
     pub experts_per_token: u16,
     pub attention_heads: u16,
     pub max_context: u32,
+    /// Settings this model's chat format takes (thinking effort, say). Empty for a model with none.
+    #[serde(default)]
+    pub settings: Vec<ModelSetting>,
+    /// Whether the model has a chat format. A model without one only continues text: a chat request to it
+    /// is its messages joined, nothing more.
+    #[serde(default = "yes")]
+    pub chat: bool,
 }
+
+fn yes() -> bool {
+    true
+}
+
+/// A setting a chat request may carry for this model, as a top-level field of that name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelSetting {
+    /// The request field, e.g. `"reasoning_effort"`.
+    pub name: String,
+    /// What to call it in a user interface.
+    pub label: String,
+    /// The named values it takes.
+    pub options: Vec<String>,
+    /// The value in force when a request does not carry the setting.
+    pub default: String,
+}
+
+/// The settings one chat request carries: setting name to value.
+pub type ChatSettings = serde_json::Map<String, serde_json::Value>;
 
 /// One routed expert of one token in one visit.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -356,6 +383,20 @@ pub trait Engine: Send + Sync {
     fn detokenize(&self, ids: &[u32]) -> Result<String>;
     /// Apply the model's chat template, ending with the assistant turn opened, and return the text to tokenize.
     fn render_chat(&self, messages: &[ChatMessage]) -> Result<String>;
+    /// [`Engine::render_chat`] with the request's model settings (see [`ModelInfo::settings`]). A setting the
+    /// model does not have is refused.
+    fn render_chat_with(
+        &self,
+        messages: &[ChatMessage],
+        settings: &ChatSettings,
+    ) -> Result<String> {
+        match settings.keys().next() {
+            Some(name) => Err(EngineError::Unsupported(format!(
+                "this model has no setting {name:?}"
+            ))),
+            None => self.render_chat(messages),
+        }
+    }
     /// Token ids that end an assistant turn.
     fn stop_ids(&self) -> Vec<u32>;
 

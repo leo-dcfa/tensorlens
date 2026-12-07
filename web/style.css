@@ -215,11 +215,11 @@ button.ghost:hover:not(:disabled) {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: #0e1117;
-  max-height: 560px;
+  max-height: 840px;
 }
 
 .canvas-wrap.small {
-  max-height: 260px;
+  max-height: 600px;
 }
 
 #flow {
@@ -233,14 +233,14 @@ button.ghost:hover:not(:disabled) {
 .tooltip {
   position: absolute;
   z-index: 5;
-  max-width: 340px;
+  max-width: 420px;
   padding: 8px 10px;
   border-radius: 6px;
   border: 1px solid var(--line);
   background: rgba(12, 15, 21, 0.97);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 13px;
   pointer-events: none;
   white-space: pre-wrap;
 }
@@ -251,8 +251,8 @@ button.ghost:hover:not(:disabled) {
 }
 
 .detail h3 {
-  margin: 10px 0 5px;
-  font-size: 11px;
+  margin: 14px 0 7px;
+  font-size: 12.5px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -262,16 +262,16 @@ button.ghost:hover:not(:disabled) {
 .bars {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
 }
 
 .bar-row {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr) 62px;
+  grid-template-columns: 190px minmax(0, 1fr) 80px;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 14px;
 }
 
 .bar-row .label {
@@ -284,7 +284,7 @@ button.ghost:hover:not(:disabled) {
   background: #0d1016;
   border: 1px solid var(--line);
   border-radius: 3px;
-  height: 11px;
+  height: 16px;
   overflow: hidden;
 }
 
@@ -303,12 +303,12 @@ button.ghost:hover:not(:disabled) {
 }
 
 .expert-row {
-  grid-template-columns: 96px minmax(0, 1fr) 52px auto;
+  grid-template-columns: 150px minmax(0, 1fr) 70px auto;
 }
 
 .expert-row button {
-  font-size: 10.5px;
-  padding: 0 6px;
+  font-size: 12.5px;
+  padding: 1px 8px;
 }
 
 .list {
@@ -427,4 +427,37 @@ button.ghost:hover:not(:disabled) {
 .stats {
   font-family: var(--mono);
   font-size: 11.5px;
+}
+
+.topbar .logo {
+  display: block;
+  border-radius: 6px;
+}
+
+.settings {
+  display: inline-flex;
+  gap: 12px;
+}
+
+.settings[hidden] {
+  display: none;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stack > section[hidden] {
+  display: none;
+}
+
+.detail {
+  font-size: 14px;
+}
+
+#model-select {
+  font-size: 14px;
+  padding: 3px 6px;
 }

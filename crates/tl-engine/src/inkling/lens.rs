@@ -42,7 +42,7 @@ pub fn top_k_ids(logits: &[f32], k: usize) -> Vec<(u32, f32)> {
 }
 
 /// Top-`k` candidates of `logits`, strongest first, with probabilities from a full softmax.
-fn top_k(logits: &[f32], k: usize) -> Vec<LensCandidate> {
+pub(crate) fn top_k(logits: &[f32], k: usize) -> Vec<LensCandidate> {
     let mut best: Vec<(f32, u32)> = Vec::with_capacity(k + 1);
     for (index, value) in logits.iter().enumerate() {
         if *value == f32::NEG_INFINITY {

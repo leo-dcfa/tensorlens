@@ -200,8 +200,18 @@ fn build_info() -> ModelInfo {
         experts_per_token: EXPERTS_PER_TOKEN,
         attention_heads: ATTENTION_HEADS,
         max_context: MAX_CONTEXT,
+        settings: vec![tl_api::ModelSetting {
+            name: "reasoning_effort".to_string(),
+            label: "thinking effort".to_string(),
+            options: EFFORTS.iter().map(|level| level.to_string()).collect(),
+            default: "high".to_string(),
+        }],
+        chat: true,
     }
 }
+
+/// The mock's one chat setting, so clients can exercise settings without a real model.
+const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
 // ---------------------------------------------------------------------------------------------
 // Engine state
@@ -617,6 +627,32 @@ impl Engine for MockEngine {
             out.push('\n');
         }
         out.push_str("<|assistant|>\n");
+        Ok(out)
+    }
+
+    fn render_chat_with(
+        &self,
+        messages: &[ChatMessage],
+        settings: &tl_api::ChatSettings,
+    ) -> Result<String> {
+        let mut out = String::new();
+        for (name, value) in settings {
+            if name != "reasoning_effort" {
+                return Err(EngineError::Unsupported(format!(
+                    "this model has no setting {name:?}"
+                )));
+            }
+            match value.as_str().filter(|level| EFFORTS.contains(level)) {
+                Some(level) => out.push_str(&format!("<|effort|>{level}\n")),
+                None => {
+                    return Err(EngineError::Invalid(format!(
+                        "reasoning_effort must be one of {}, got {value}",
+                        EFFORTS.join(", ")
+                    )))
+                }
+            }
+        }
+        out.push_str(&self.render_chat(messages)?);
         Ok(out)
     }
 

@@ -1,5 +1,5 @@
-tensorlens
-Copyright 2026 the tensorlens authors
+TensorLens
+Copyright 2026 the TensorLens authors
 
 This product is an independent implementation. Its Inkling 2 forward pass was written by reading two
 Apache-2.0 implementations of the same model as references; no code from either is included:
