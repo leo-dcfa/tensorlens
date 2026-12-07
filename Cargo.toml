@@ -1,0 +1,57 @@
+[workspace]
+resolver = "2"
+members = ["crates/tl-api", "crates/tl-engine", "crates/tl-server", "crates/tl-cli"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+tl-api = { path = "crates/tl-api" }
+tl-engine = { path = "crates/tl-engine" }
+tl-server = { path = "crates/tl-server" }
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+memmap2 = "0.9"
+rayon = "1"
+half = { version = "2", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+matrixmultiply = { version = "0.3", features = ["threading"] }
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+minijinja = { version = "2", features = ["json", "loader", "builtins"] }
+minijinja-contrib = { version = "2", features = ["pycompat"] }
+axum = { version = "0.8", features = ["ws", "macros"] }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+futures = "0.3"
+async-stream = "0.3"
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+parking_lot = "0.12"
+crossbeam-channel = "0.5"
+rand = "0.9"
+regex = "1"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+approx = "0.5"
+tempfile = "3"
+http-body-util = "0.1"
+tokio-tungstenite = "0.28"
+num_cpus = "1"
+
+[profile.release]
+opt-level = 3
+debug = 1
+codegen-units = 16
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

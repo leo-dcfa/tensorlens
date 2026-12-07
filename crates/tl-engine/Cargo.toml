@@ -1,0 +1,30 @@
+[package]
+name = "tl-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tl-api = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+memmap2 = { workspace = true }
+rayon = { workspace = true }
+half = { workspace = true }
+bytemuck = { workspace = true }
+matrixmultiply = { workspace = true }
+tokenizers = { workspace = true }
+minijinja = { workspace = true }
+minijinja-contrib = { workspace = true }
+parking_lot = { workspace = true }
+regex = { workspace = true }
+rand = { workspace = true }
+tracing = { workspace = true }
+num_cpus = { workspace = true }
+crossbeam-channel = { workspace = true }
+
+[dev-dependencies]
+approx = { workspace = true }
+tempfile = { workspace = true }

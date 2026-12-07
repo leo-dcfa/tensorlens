@@ -1,0 +1,20 @@
+[package]
+name = "tl-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tl-api = { workspace = true }
+tl-engine = { workspace = true }
+tl-server = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde_json = { workspace = true }
+
+[[bin]]
+name = "tensorlens"
+path = "src/main.rs"
