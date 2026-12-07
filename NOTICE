@@ -1,0 +1,11 @@
+tensorlens
+Copyright 2026 the tensorlens authors
+
+This product is an independent implementation. Its Inkling 2 forward pass was written by reading two
+Apache-2.0 implementations of the same model as references; no code from either is included:
+  - MTPLX (https://github.com/youssofal/MTPLX), which also produced the oracle fixtures in tests/fixtures/oracle
+    (see tools/make_oracle.py)
+  - vLLM (https://github.com/vllm-project/vllm), models/inkling2
+
+Inkling 2 Mini is a model by Thinking Machines (https://huggingface.co/thinkingmachines/Inkling-2-Mini,
+Apache-2.0). Its weights are not part of this repository.
