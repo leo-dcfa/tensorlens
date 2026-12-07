@@ -45,8 +45,8 @@ struct BackendArgs {
 enum Command {
     /// Serve the HTTP API, the live lens feed and the dashboard.
     Serve {
-        /// A model folder, or the name of a model TensorLens fetches itself (pythia-70m, pythia-160m,
-        /// pythia-1.4b). Default: pythia-70m, downloaded from Hugging Face on first use.
+        /// A model folder, or the name of a model TensorLens fetches itself (pythia-70m up to
+        /// pythia-12b). Default: pythia-70m, downloaded from Hugging Face on first use.
         ///
         /// Give it more than once (or comma-separated) to choose between models in the dashboard: the first
         /// is loaded at start-up, the others when they are selected. Fetched models already in the cache
