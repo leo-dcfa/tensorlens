@@ -337,7 +337,10 @@ impl Device {
                 (api.primary_retain)(&mut context, device),
                 "creating the GPU context",
             )?;
-            api.check((api.set_current)(context), "selecting the GPU context")?;
+            if let Err(error) = api.check((api.set_current)(context), "selecting the GPU context") {
+                (api.primary_release)(device);
+                return Err(error);
+            }
             Ok(Arc::new(Self {
                 api,
                 device,
@@ -622,6 +625,9 @@ impl Buffer {
 impl Drop for Buffer {
     fn drop(&mut self) {
         if self.device.make_current().is_ok() {
+            // A kernel queued before an error may still read this memory; wait for it. Buffers are
+            // weights and sequence state, freed rarely, so the wait costs nothing in a forward pass.
+            let _ = self.device.synchronize();
             // SAFETY: allocated by cuMemAlloc in `Device::alloc`, freed exactly once.
             unsafe { (self.device.api.mem_free)(self.ptr) };
         }

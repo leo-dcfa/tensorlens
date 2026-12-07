@@ -182,7 +182,7 @@ impl InklingEngine {
             {
                 Ok(cuda) => Some(cuda),
                 Err(error) => {
-                    tracing::info!("no CUDA backend, using the CPU reference: {error:#}");
+                    tracing::warn!("no CUDA backend, using the CPU reference: {error:#}");
                     None
                 }
             },

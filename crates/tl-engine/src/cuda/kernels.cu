@@ -605,12 +605,8 @@ TL_KERNEL void tl_quant_mxfp8(float* out, float* outer, const float* x, int rows
     float high = 0.0f;
     for (int i = 0; i < 32; i++) high = fmaxf(high, fabsf(values[i]));
     float scale = 1.0f;
-    if (high > 0.0f) {
-      // ceil(log2(high / 448)), exactly: frexp gives ratio = m * 2^e with m in [0.5, 1).
-      int e;
-      float m = frexpf(high / 448.0f, &e);
-      scale = scalbnf(1.0f, m == 0.5f ? e - 1 : e);
-    }
+    // The reference's own formula, 2^ceil(log2(high / 448)), rounding of log2 included.
+    if (high > 0.0f) scale = scalbnf(1.0f, (int)ceilf(log2f(high / 448.0f)));
     float* dst = out + (size_t)row * cols + g * 32;
     for (int i = 0; i < 32; i++) dst[i] = tl_round_e4m3(values[i] / scale) * scale;
   }

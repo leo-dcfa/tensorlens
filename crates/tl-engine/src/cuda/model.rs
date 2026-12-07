@@ -36,6 +36,8 @@ const WARPS: u32 = BLOCK / 32;
 const MATMUL_ROWS: usize = 8;
 /// Logit-lens rows per vocabulary product: 96 rows of logits are 77 MB of scratch.
 const LENS_PANEL: usize = 96;
+/// The most tokens one forward reads: the launch grids and the attention scratch are sized for this.
+pub const MAX_ROWS: usize = 256;
 /// Threads per block for kernels with one long loop per thread.
 const WIDE: u32 = 128;
 /// The most AttnRes sources a read can see (must match `TL_MAX_SOURCES`).
@@ -481,6 +483,9 @@ impl CudaModel {
     /// compiled after the engine's own kernel source, so it may use every helper defined there, and it
     /// must define the slot's entry point with the built-in kernel's exact parameters. The switch
     /// happens between forward passes.
+    ///
+    /// A replacement is trusted code running beside the weights. One that writes out of bounds can damage
+    /// them, and one that faults leaves the GPU context unusable; either way the engine must be restarted.
     pub fn set_kernel(&self, slot: &str, variant: &str) -> Result<()> {
         let Some((_, entry)) = SLOTS.iter().find(|(name, _)| *name == slot) else {
             bail!("unknown kernel slot {slot:?}");
@@ -491,10 +496,11 @@ impl CudaModel {
             .ok_or_else(|| anyhow::anyhow!("unknown kernel slot {slot:?}"))?;
         let _busy = self.busy.lock();
         self.device.make_current()?;
+        // Nothing may be queued while a kernel changes hands: wait first, so that every step after it
+        // either fully happens or leaves the slot exactly as it was.
+        self.device.synchronize()?;
         if variant == BUILTIN {
             cell.set(kernels.module.kernel(entry)?);
-            // Nothing queued may still be running the module that is about to be unloaded.
-            self.device.synchronize()?;
             self.replaced.lock().remove(slot);
             return Ok(());
         }
@@ -522,11 +528,14 @@ impl CudaModel {
         let kernel = module
             .kernel(entry)
             .with_context(|| format!("{} must define `{entry}`", path.display()))?;
-        cell.set(kernel);
-        self.device.synchronize()?;
-        self.replaced
+        // The module is stored before the slot points into it, and any module it replaces is dropped
+        // only after the slot has moved on.
+        let previous = self
+            .replaced
             .lock()
             .insert(slot.to_string(), (variant.to_string(), module));
+        cell.set(kernel);
+        drop(previous);
         Ok(())
     }
 
@@ -1490,7 +1499,16 @@ impl CudaModel {
             return Ok(generated);
         }
         let mut state = self.new_state_for(host.visit_order().len())?;
-        let mut next = prompt.to_vec();
+        // A long prompt is read in chunks; only the last chunk's logits pick the first token.
+        let mut chunks = prompt.chunks(MAX_ROWS).peekable();
+        let mut next: Vec<u32> = Vec::new();
+        while let Some(chunk) = chunks.next() {
+            if chunks.peek().is_some() {
+                self.forward_plain(host, chunk, &mut state, false)?;
+            } else {
+                next = chunk.to_vec();
+            }
+        }
         for step in 0..=max_new {
             let output = self.forward_plain(host, &next, &mut state, false)?;
             let token = Model::argmax_last(&output.logits, next.len())?;
@@ -1539,6 +1557,9 @@ impl CudaModel {
         let rows = ids.len();
         if rows == 0 {
             bail!("forward needs at least one token");
+        }
+        if rows > MAX_ROWS {
+            bail!("one GPU forward reads at most {MAX_ROWS} tokens, got {rows}; read the prompt in chunks");
         }
         let visits = plan.schedule.len();
         if state.visits.len() != visits {
