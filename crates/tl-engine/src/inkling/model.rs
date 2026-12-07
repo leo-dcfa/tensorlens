@@ -302,6 +302,21 @@ impl Model {
         &self.final_norm
     }
 
+    /// The gain of the RMS norm applied to the embeddings.
+    pub fn embed_norm_weight(&self) -> &[f32] {
+        &self.embed_norm
+    }
+
+    /// The loop-message pseudo-queries, `[core layers][4][hidden]`.
+    pub fn message_queries(&self) -> &[f32] {
+        &self.message_queries
+    }
+
+    /// The AttnRes query of the final read.
+    pub fn output_query(&self) -> &[f32] {
+        &self.output_query
+    }
+
     /// The vocabulary size the head keeps.
     pub fn vocabulary(&self) -> usize {
         self.unembed.rows
@@ -337,7 +352,8 @@ impl Model {
         self.experts.lock().used()
     }
 
-    fn embed(&self, ids: &[u32]) -> Result<Vec<f32>> {
+    /// The embedding rows of `ids`, `[ids.len(), hidden]`, before the embedding norm.
+    pub fn embed(&self, ids: &[u32]) -> Result<Vec<f32>> {
         let width = self.config.text.hidden_size;
         let bytes = self.checkpoint.bytes("model.llm.embed.weight")?;
         let rows = self

@@ -175,7 +175,11 @@ pub struct LensOptions {
 
 impl Default for LensOptions {
     fn default() -> Self {
-        Self { trace_prompt: true, logit_lens_top_k: 3, next_top_k: 5 }
+        Self {
+            trace_prompt: true,
+            logit_lens_top_k: 3,
+            next_top_k: 5,
+        }
     }
 }
 
@@ -190,7 +194,11 @@ pub struct Sampling {
 
 impl Default for Sampling {
     fn default() -> Self {
-        Self { temperature: 0.0, top_p: 1.0, seed: None }
+        Self {
+            temperature: 0.0,
+            top_p: 1.0,
+            seed: None,
+        }
     }
 }
 

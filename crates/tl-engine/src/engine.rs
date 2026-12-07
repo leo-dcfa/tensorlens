@@ -19,6 +19,7 @@ use tl_api::{
 };
 
 use crate::chat::ChatRenderer;
+use crate::cuda::{CudaModel, CudaState};
 use crate::inkling::browser;
 use crate::inkling::config::ModelConfig;
 use crate::inkling::interventions;
@@ -27,6 +28,7 @@ use crate::inkling::model::{ForwardOutput, ForwardPlan, Model};
 use crate::inkling::moe::{self, EXPERT_DECODE_IMPLEMENTATIONS};
 use crate::inkling::profile;
 use crate::inkling::schedule::Schedule;
+use crate::inkling::state::RunState;
 use crate::ops::{self, MATMUL_IMPLEMENTATIONS};
 use crate::tokenizer::TokenizerFile;
 
@@ -42,9 +44,46 @@ pub const MAX_STORED_POSITIONS: u32 = 4096;
 /// The most bytes of stored site activations (4 GiB).
 pub const MAX_STORED_BYTES: usize = 4 * 1024 * 1024 * 1024;
 
+/// Where the forward pass runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Backend {
+    /// The GPU when one can be opened, the CPU reference otherwise.
+    #[default]
+    Auto,
+    /// The CPU reference.
+    Cpu,
+    /// The CUDA backend; loading fails when no GPU can be opened.
+    Cuda,
+}
+
+impl std::str::FromStr for Backend {
+    type Err = String;
+
+    fn from_str(text: &str) -> std::result::Result<Self, String> {
+        match text {
+            "auto" => Ok(Backend::Auto),
+            "cpu" => Ok(Backend::Cpu),
+            "cuda" | "gpu" => Ok(Backend::Cuda),
+            other => Err(format!("unknown backend {other:?} (auto, cpu or cuda)")),
+        }
+    }
+}
+
+/// The sequence state of one request, on whichever backend runs it.
+enum SequenceState {
+    Cpu(RunState),
+    Cuda(CudaState),
+}
+
 /// How to load the engine.
 #[derive(Debug, Clone, Default)]
 pub struct EngineOptions {
+    /// Where the forward pass runs.
+    pub backend: Backend,
+    /// Which GPU the CUDA backend uses.
+    pub gpu: u32,
+    /// A folder of replacement CUDA kernels (`<slot>.<variant>.cu`) the kernel slots can switch to.
+    pub kernel_dir: Option<std::path::PathBuf>,
     /// Budget of the decoded-expert cache, in GiB (`None`: `TL_EXPERT_CACHE_GIB`, else 24).
     pub expert_cache_gib: Option<f64>,
     /// Worker threads for the matrix products (`None`, or an already-initialised pool: unchanged).
@@ -72,9 +111,11 @@ struct EngineState {
     last: Option<LastRequest>,
 }
 
-/// The real Inkling 2 Mini engine on the CPU.
+/// The real Inkling 2 Mini engine, on the CPU reference or on a GPU.
 pub struct InklingEngine {
     model: Model,
+    /// The same model in GPU memory, when the CUDA backend is active.
+    cuda: Option<CudaModel>,
     tokenizer: TokenizerFile,
     chat: ChatRenderer,
     stop_ids: Vec<u32>,
@@ -130,6 +171,22 @@ impl InklingEngine {
         };
         let config = ModelConfig::load(directory)?;
         let model = Model::load_with_cache(directory, cache_bytes)?;
+        let cuda = match options.backend {
+            Backend::Cpu => None,
+            Backend::Cuda => Some(CudaModel::load(
+                &model,
+                options.gpu,
+                options.kernel_dir.clone(),
+            )?),
+            Backend::Auto => match CudaModel::load(&model, options.gpu, options.kernel_dir.clone())
+            {
+                Ok(cuda) => Some(cuda),
+                Err(error) => {
+                    tracing::info!("no CUDA backend, using the CPU reference: {error:#}");
+                    None
+                }
+            },
+        };
         let tokenizer = TokenizerFile::load(directory)?;
         let chat = ChatRenderer::load(directory)?;
         let mut stop_ids = vec![config.eos_token_id];
@@ -149,6 +206,7 @@ impl InklingEngine {
             .unwrap_or_else(|| "inkling-2-mini".to_string());
         Ok(Self {
             model,
+            cuda,
             tokenizer,
             chat,
             stop_ids,
@@ -162,6 +220,25 @@ impl InklingEngine {
     /// The model behind the engine, for tests and tools.
     pub fn model(&self) -> &Model {
         &self.model
+    }
+
+    /// The GPU copy of the model, when the CUDA backend is active.
+    pub fn cuda(&self) -> Option<&CudaModel> {
+        self.cuda.as_ref()
+    }
+
+    /// One forward pass on the active backend.
+    fn forward(
+        &self,
+        ids: &[u32],
+        state: &mut SequenceState,
+        plan: &ForwardPlan<'_>,
+    ) -> AnyResult<ForwardOutput> {
+        match (state, &self.cuda) {
+            (SequenceState::Cpu(state), _) => self.model.forward(ids, state, plan),
+            (SequenceState::Cuda(state), Some(cuda)) => cuda.forward(&self.model, ids, state, plan),
+            (SequenceState::Cuda(_), None) => bail!("a GPU state without a GPU backend"),
+        }
     }
 
     /// The tokenizer behind the engine.
@@ -187,7 +264,10 @@ impl Engine for InklingEngine {
         ModelInfo {
             name: self.name.clone(),
             architecture: "inkling2_loop".to_string(),
-            backend: "cpu-reference".to_string(),
+            backend: match &self.cuda {
+                Some(cuda) => format!("cuda ({})", cuda.device_name()),
+                None => "cpu-reference".to_string(),
+            },
             hidden_size: self.model.hidden_size() as u32,
             vocab_size: self.model.vocabulary() as u32,
             num_layers: self.model.config.text.num_hidden_layers as u16,
@@ -274,7 +354,12 @@ impl Engine for InklingEngine {
             record: true,
             record_sublayers: false,
         };
-        let mut state = self.model.new_state_for(schedule.len());
+        let mut state = match &self.cuda {
+            Some(cuda) => {
+                SequenceState::Cuda(cuda.new_state_for(schedule.len()).map_err(internal)?)
+            }
+            None => SequenceState::Cpu(self.model.new_state_for(schedule.len())),
+        };
         let mut storage = SiteStorage::new(
             schedule.len(),
             self.model.hidden_size(),
@@ -315,10 +400,7 @@ impl Engine for InklingEngine {
         while read < prompt_len {
             let end = (read + PROMPT_CHUNK).min(prompt_len);
             let chunk = &request.prompt[read..end];
-            let output = self
-                .model
-                .forward(chunk, &mut state, &plan)
-                .map_err(internal)?;
+            let output = self.forward(chunk, &mut state, &plan).map_err(internal)?;
             let rows = chunk.len();
             if tracing_prompt {
                 let traces = self.traces(&output, rows, &schedule.infos, lens_top);
@@ -362,10 +444,7 @@ impl Engine for InklingEngine {
                 finish = FinishReason::Stop;
                 break;
             }
-            let output = self
-                .model
-                .forward(&[next], &mut state, &plan)
-                .map_err(internal)?;
+            let output = self.forward(&[next], &mut state, &plan).map_err(internal)?;
             generated.push(next);
             storage.push(&output, position)?;
             let row = &output.logits[..self.model.vocabulary()];
@@ -407,6 +486,18 @@ impl Engine for InklingEngine {
         self.state.lock().last = storage.finish();
         if profile::enabled() {
             eprintln!("{}", profile::report());
+        }
+        if let Some(cuda) = &self.cuda {
+            let stages = cuda.take_profile();
+            if !stages.is_empty() {
+                eprintln!("GPU time by stage (the nested experts lines are part of `experts`):");
+                for (stage, seconds, count) in stages {
+                    eprintln!(
+                        "  {stage:28} {:9.1} ms over {count} calls",
+                        seconds * 1000.0
+                    );
+                }
+            }
         }
         let _ = sink(LensEvent::RequestEnd {
             request_id: request.request_id.clone(),
@@ -483,6 +574,17 @@ impl Engine for InklingEngine {
     }
 
     fn kernels(&self) -> Vec<KernelSlot> {
+        if let Some(cuda) = &self.cuda {
+            return cuda
+                .kernel_slots()
+                .into_iter()
+                .map(|(op, active, available)| KernelSlot {
+                    op,
+                    active,
+                    available,
+                })
+                .collect();
+        }
         vec![
             KernelSlot {
                 op: "matmul".to_string(),
@@ -512,6 +614,11 @@ impl Engine for InklingEngine {
     }
 
     fn set_kernel(&self, op: &str, implementation: &str) -> Result<()> {
+        if let Some(cuda) = &self.cuda {
+            return cuda
+                .set_kernel(op, implementation)
+                .map_err(|error| EngineError::Invalid(format!("{error:#}")));
+        }
         let known = match op {
             "matmul" => ops::set_matmul_implementation(implementation),
             "expert_matmul" => ops::set_expert_matmul_implementation(implementation),
@@ -537,6 +644,29 @@ impl Engine for InklingEngine {
 }
 
 impl InklingEngine {
+    /// The lens on the GPU, in the CPU lens's shape: `[position][visit]` candidates.
+    fn cuda_lens(
+        &self,
+        cuda: &CudaModel,
+        residuals: &[Vec<f32>],
+        rows: usize,
+        top: usize,
+    ) -> AnyResult<Vec<Vec<Vec<lens::LensCandidate>>>> {
+        let width = self.model.hidden_size();
+        let visits = residuals.len();
+        // One row per (position, visit), position major.
+        let mut stacked = Vec::with_capacity(rows * visits * width);
+        for position in 0..rows {
+            for residual in residuals {
+                stacked.extend_from_slice(&residual[position * width..(position + 1) * width]);
+            }
+        }
+        let mut flat = cuda.lens(&stacked, rows * visits, top)?.into_iter();
+        Ok((0..rows)
+            .map(|_| flat.by_ref().take(visits).collect())
+            .collect())
+    }
+
     /// The per-visit traces of the `rows` positions a forward produced.
     fn traces(
         &self,
@@ -550,10 +680,15 @@ impl InklingEngine {
             .iter()
             .map(|record| record.resid_pre.clone())
             .collect();
-        let lens_candidates = if lens_top > 0 {
-            lens::lens(&self.model, &residuals, rows, lens_top).unwrap_or_default()
-        } else {
-            Vec::new()
+        let lens_candidates = match (&self.cuda, lens_top > 0) {
+            (_, false) => Vec::new(),
+            (Some(cuda), true) => self
+                .cuda_lens(cuda, &residuals, rows, lens_top)
+                .unwrap_or_else(|error| {
+                    tracing::warn!("the GPU lens failed: {error:#}");
+                    Vec::new()
+                }),
+            (None, true) => lens::lens(&self.model, &residuals, rows, lens_top).unwrap_or_default(),
         };
         let mut traces = vec![Vec::with_capacity(output.visits.len()); rows];
         for (position, row_traces) in traces.iter_mut().enumerate() {

@@ -14,6 +14,7 @@
 //! - [`inkling`]: the model itself.
 
 pub mod chat;
+pub mod cuda;
 pub mod engine;
 pub mod inkling;
 pub mod ops;
@@ -22,7 +23,7 @@ pub mod tokenizer;
 pub mod weights;
 
 pub use chat::ChatRenderer;
-pub use engine::{EngineOptions, InklingEngine};
+pub use engine::{Backend, EngineOptions, InklingEngine};
 pub use inkling::{ForwardOutput, Model, ModelConfig, RunState, VisitSublayers};
 pub use tokenizer::TokenizerFile;
 pub use weights::{Checkpoint, Safetensors};

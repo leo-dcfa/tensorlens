@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use tl_api::{ChatMessage, Engine, GenerateRequest, LensEvent, LensOptions, Sampling};
-use tl_engine::{EngineOptions, InklingEngine};
+use tl_engine::{Backend, EngineOptions, InklingEngine};
 use tl_server::{serve, ServerConfig, DEFAULT_HOST, DEFAULT_PORT};
 
 #[derive(Parser)]
@@ -20,6 +20,20 @@ use tl_server::{serve, ServerConfig, DEFAULT_HOST, DEFAULT_PORT};
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+/// Where the model runs, shared by every command that loads it.
+#[derive(clap::Args, Debug, Clone)]
+struct BackendArgs {
+    /// Where the forward pass runs: auto (the GPU when there is one), cpu or cuda.
+    #[arg(long, default_value = "auto", env = "TL_BACKEND")]
+    backend: Backend,
+    /// Which GPU the CUDA backend uses.
+    #[arg(long, default_value_t = 0)]
+    gpu: u32,
+    /// A folder of replacement CUDA kernels, named <slot>.<variant>.cu, that the kernel slots can switch to.
+    #[arg(long, env = "TL_KERNEL_DIR")]
+    kernel_dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -48,6 +62,8 @@ enum Command {
         /// Budget of the decoded-expert cache, in GiB (default 24).
         #[arg(long)]
         expert_cache_gib: Option<f64>,
+        #[command(flatten)]
+        backend: BackendArgs,
     },
     /// Generate a continuation and report its speed.
     Generate {
@@ -71,6 +87,8 @@ enum Command {
         /// Budget of the decoded-expert cache, in GiB (default 24).
         #[arg(long)]
         expert_cache_gib: Option<f64>,
+        #[command(flatten)]
+        backend: BackendArgs,
     },
     /// List the text-model tensors, or print one tensor's decoded statistics.
     Inspect {
@@ -93,7 +111,8 @@ fn main() -> ExitCode {
             port,
             api_key,
             expert_cache_gib,
-        } => run_serve(model, mock, host, port, api_key, expert_cache_gib),
+            backend,
+        } => run_serve(model, mock, host, port, api_key, expert_cache_gib, backend),
         Command::Generate {
             model,
             prompt,
@@ -102,6 +121,7 @@ fn main() -> ExitCode {
             temperature,
             lens,
             expert_cache_gib,
+            backend,
         } => run_generate(
             &model,
             &prompt,
@@ -110,12 +130,17 @@ fn main() -> ExitCode {
             temperature,
             lens,
             expert_cache_gib,
+            backend,
         ),
         Command::Inspect { model, stats } => run_inspect(&model, stats.as_deref()),
     }
 }
 
-fn load_engine(model: &str, expert_cache_gib: Option<f64>) -> Result<InklingEngine, String> {
+fn load_engine(
+    model: &str,
+    expert_cache_gib: Option<f64>,
+    backend: BackendArgs,
+) -> Result<InklingEngine, String> {
     eprintln!("loading {model} ...");
     let started = std::time::Instant::now();
     let engine = InklingEngine::load(
@@ -124,13 +149,16 @@ fn load_engine(model: &str, expert_cache_gib: Option<f64>) -> Result<InklingEngi
             expert_cache_gib,
             threads: None,
             stored_positions: None,
+            backend: backend.backend,
+            gpu: backend.gpu,
+            kernel_dir: backend.kernel_dir,
         },
     )
     .map_err(|error| format!("cannot load the engine: {error:#}"))?;
     eprintln!(
-        "loaded in {:.1}s (expert cache {} GiB)",
+        "loaded in {:.1}s on {}",
         started.elapsed().as_secs_f32(),
-        engine.model().expert_cache_budget() as f64 / (1024.0 * 1024.0 * 1024.0)
+        engine.info().backend
     );
     Ok(engine)
 }
@@ -142,6 +170,7 @@ fn run_serve(
     port: u16,
     api_key: Option<String>,
     expert_cache_gib: Option<f64>,
+    backend: BackendArgs,
 ) -> ExitCode {
     let engine: Arc<dyn Engine> = if mock {
         Arc::new(tl_server::mock::MockEngine::new())
@@ -150,7 +179,7 @@ fn run_serve(
             eprintln!("serving the real engine needs --model DIR (or pass --mock)");
             return ExitCode::from(2);
         };
-        let engine = match load_engine(&model, expert_cache_gib) {
+        let engine = match load_engine(&model, expert_cache_gib, backend) {
             Ok(engine) => engine,
             Err(message) => {
                 eprintln!("{message}");
@@ -199,6 +228,7 @@ fn run_serve(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_generate(
     model: &str,
     prompt: &str,
@@ -207,8 +237,9 @@ fn run_generate(
     temperature: f32,
     lens: u8,
     expert_cache_gib: Option<f64>,
+    backend: BackendArgs,
 ) -> ExitCode {
-    let engine = match load_engine(model, expert_cache_gib) {
+    let engine = match load_engine(model, expert_cache_gib, backend) {
         Ok(engine) => engine,
         Err(message) => {
             eprintln!("{message}");
@@ -352,7 +383,16 @@ fn run_generate(
 }
 
 fn run_inspect(model: &str, stats: Option<&str>) -> ExitCode {
-    let engine = match load_engine(model, None) {
+    let engine = match load_engine(
+        model,
+        None,
+        // Listing tensors reads the checkpoint only; there is nothing for a GPU to do.
+        BackendArgs {
+            backend: Backend::Cpu,
+            gpu: 0,
+            kernel_dir: None,
+        },
+    ) {
         Ok(engine) => engine,
         Err(message) => {
             eprintln!("{message}");

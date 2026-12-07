@@ -24,6 +24,7 @@ rand = { workspace = true }
 tracing = { workspace = true }
 num_cpus = { workspace = true }
 crossbeam-channel = { workspace = true }
+libloading = { workspace = true }
 
 [dev-dependencies]
 approx = { workspace = true }

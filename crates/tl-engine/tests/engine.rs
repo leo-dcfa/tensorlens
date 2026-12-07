@@ -10,7 +10,7 @@ use tl_api::{
     ChatMessage, Engine, FinishReason, GenerateRequest, Intervention, LensEvent, LensOptions,
     PassFilter, Site, SteerDirection,
 };
-use tl_engine::{EngineOptions, InklingEngine};
+use tl_engine::{Backend, EngineOptions, InklingEngine};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -31,6 +31,21 @@ static ENGINE: OnceLock<Option<InklingEngine>> = OnceLock::new();
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// The shared engine (or `None` when the checkpoint is absent) and a lock that serialises the tests.
+/// The backend under test: `TL_BACKEND=cuda` runs every test on the GPU, anything else on the CPU.
+fn backend() -> Backend {
+    match std::env::var("TL_BACKEND").as_deref() {
+        Ok("cuda") => Backend::Cuda,
+        _ => Backend::Cpu,
+    }
+}
+
+/// A folder for replacement kernels, private to this test run.
+fn kernel_dir() -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("tl-kernels-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a temporary kernel folder");
+    directory
+}
+
 fn engine() -> (Option<&'static InklingEngine>, MutexGuard<'static, ()>) {
     let guard = SERIAL
         .lock()
@@ -43,6 +58,9 @@ fn engine() -> (Option<&'static InklingEngine>, MutexGuard<'static, ()>) {
                     expert_cache_gib: Some(24.0),
                     threads: None,
                     stored_positions: None,
+                    backend: backend(),
+                    kernel_dir: Some(kernel_dir()),
+                    ..EngineOptions::default()
                 },
             )
             .expect("the engine loads")
@@ -162,7 +180,11 @@ fn info_describes_the_model() {
     assert_eq!(info.num_experts, 128);
     assert_eq!(info.experts_per_token, 8);
     assert_eq!(info.hidden_size, 2304);
-    assert_eq!(info.backend, "cpu-reference");
+    if backend() == Backend::Cuda {
+        assert!(info.backend.starts_with("cuda ("), "{}", info.backend);
+    } else {
+        assert_eq!(info.backend, "cpu-reference");
+    }
     assert_eq!(info.visits[0].stage, tl_api::VisitStage::Prelude);
     assert_eq!(info.visits[18].pass, 1);
     assert_eq!(info.visits[42].stage, tl_api::VisitStage::Coda);
@@ -612,6 +634,10 @@ fn a_request_longer_than_the_stored_window_still_completes() {
             expert_cache_gib: Some(2.0),
             threads: None,
             stored_positions: Some(8),
+            // The stored window is backend-independent, and a second copy of the model does not fit
+            // beside the first on one GPU, so this engine always runs on the CPU.
+            backend: Backend::Cpu,
+            ..EngineOptions::default()
         },
     )
     .expect("the engine loads");
@@ -781,6 +807,93 @@ fn loop_passes_one_shortens_the_schedule_and_still_talks() {
         .is_err());
 }
 
+/// On the GPU every kernel is a slot, and a replacement is a source file compiled while the engine runs.
+fn gpu_kernels_swap(engine: &InklingEngine) {
+    let slots = engine.kernels();
+    assert!(slots.len() >= 20, "every kernel is a slot");
+    assert!(slots.iter().all(|slot| slot.active == "builtin"));
+    let prompt: Vec<u32> = engine
+        .tokenize("1, 2, 3, 4, 5, 6,")
+        .unwrap()
+        .iter()
+        .map(|token| token.id)
+        .collect();
+    let request = request(&prompt, 4, Vec::new());
+    let (baseline, baseline_events) = run(engine, &request);
+
+    // A plain one-accumulator product: the same mathematics in a different summation order.
+    let plain = r#"
+TL_KERNEL void tl_matmul_nt(float* out, const float* x, const float* w, int rows, int inner, int outdim) {
+  // The built-in's launch shape (one warp per output and group of 8 rows), but lane 0 does every sum
+  // alone, one row after another.
+  int o = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  if ((threadIdx.x & 31) != 0 || o >= outdim) return;
+  for (int r = blockIdx.y * TL_MATMUL_ROWS; r < rows && r < (blockIdx.y + 1) * TL_MATMUL_ROWS; r++) {
+    float sum = 0.0f;
+    for (int i = 0; i < inner; i++) sum += x[(size_t)r * inner + i] * w[(size_t)o * inner + i];
+    out[(size_t)r * outdim + o] = sum;
+  }
+}
+"#;
+    std::fs::write(kernel_dir().join("matmul_nt.plain.cu"), plain).unwrap();
+    // A replacement that zeroes the expert output: the model must visibly change.
+    let zero = r#"
+TL_KERNEL void tl_expert_down(float* out, const float* actq, const float* act_outer,
+                              const int* pair_expert, const float* pair_prob,
+                              const unsigned char* codes, const unsigned char* scales,
+                              const float* expert_outer, const float* e4m3, const float* ue8m0,
+                              int rows, int top_k, int hidden, int inter, int fp8) {
+  int h = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  int row = blockIdx.y;
+  if ((threadIdx.x & 31) == 0 && h < hidden && row < rows) out[(size_t)row * hidden + h] = 0.0f;
+}
+"#;
+    std::fs::write(kernel_dir().join("expert_down.zero.cu"), zero).unwrap();
+    std::fs::write(kernel_dir().join("matmul_nt.broken.cu"), "this is not CUDA").unwrap();
+
+    let slot = |name: &str| {
+        engine
+            .kernels()
+            .into_iter()
+            .find(|slot| slot.op == name)
+            .expect("the slot exists")
+    };
+    assert!(slot("matmul_nt").available.contains(&"plain".to_string()));
+    engine.set_kernel("matmul_nt", "plain").unwrap();
+    assert_eq!(slot("matmul_nt").active, "plain");
+    let (plain_run, _) = run(engine, &request);
+    assert_eq!(
+        plain_run.generated, baseline.generated,
+        "the plain product changed the tokens"
+    );
+
+    // A file that does not compile is refused with the compiler's message, and the slot keeps running.
+    let error = engine.set_kernel("matmul_nt", "broken").unwrap_err();
+    assert!(
+        format!("{error}").contains("matmul_nt.broken.cu"),
+        "{error}"
+    );
+    assert_eq!(slot("matmul_nt").active, "plain");
+    engine.set_kernel("matmul_nt", "builtin").unwrap();
+    assert_eq!(slot("matmul_nt").active, "builtin");
+
+    // Zeroing the expert product removes every expert contribution, in the trace and in the output.
+    engine.set_kernel("expert_down", "zero").unwrap();
+    let (_, zero_events) = run(engine, &request);
+    assert!(traces(&zero_events)
+        .iter()
+        .flatten()
+        .all(|(_, _, mlp)| *mlp == 0.0));
+    engine.set_kernel("expert_down", "builtin").unwrap();
+    let (restored, restored_events) = run(engine, &request);
+    assert_eq!(restored.generated, baseline.generated);
+    assert_eq!(traces(&restored_events), traces(&baseline_events));
+
+    assert!(engine.set_kernel("matmul_nt", "missing").is_err());
+    assert!(engine.set_kernel("matmul_nt", "../escape").is_err());
+    assert!(engine.set_kernel("nonsense", "builtin").is_err());
+}
+
 #[test]
 fn kernels_swap_without_changing_the_tokens() {
     let (engine, _guard) = engine();
@@ -789,6 +902,10 @@ fn kernels_swap_without_changing_the_tokens() {
         return;
     };
     engine.clear_interventions();
+    if backend() == Backend::Cuda {
+        gpu_kernels_swap(engine);
+        return;
+    }
     let slots = engine.kernels();
     assert_eq!(slots.len(), 3);
     assert_eq!(slots[0].op, "matmul");
