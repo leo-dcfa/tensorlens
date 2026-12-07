@@ -161,6 +161,11 @@
     return value.toFixed(2);
   }
 
+  function weight(value) {
+    if (typeof value !== 'number' || !isFinite(value)) return '–';
+    return value.toFixed(2);
+  }
+
   function pct(value) {
     if (typeof value !== 'number' || !isFinite(value)) return '–';
     return (value * 100).toFixed(1) + '%';
@@ -658,7 +663,7 @@
             'experts ' +
               trace.experts
                 .map(function (hit) {
-                  return hit.expert + '@' + pct(hit.weight);
+                  return hit.expert + '×' + weight(hit.weight);
                 })
                 .join(' ')
           );
@@ -671,7 +676,11 @@
     const left = event.clientX - wrap.left + dom.flowWrap.scrollLeft + 14;
     const top = event.clientY - wrap.top + dom.flowWrap.scrollTop + 12;
     dom.tooltip.style.left = Math.min(left, dom.flowWrap.scrollLeft + wrap.width - 350) + 'px';
-    dom.tooltip.style.top = top + 'px';
+    // Near the bottom of the grid the tooltip goes above the pointer, or the scrolling box would cut it off.
+    const height = dom.tooltip.offsetHeight || 0;
+    const floor = dom.flowWrap.scrollTop + wrap.height;
+    const above = event.clientY - wrap.top + dom.flowWrap.scrollTop - height - 12;
+    dom.tooltip.style.top = (top + height > floor ? Math.max(dom.flowWrap.scrollTop, above) : top) + 'px';
   }
 
   function hideTooltip() {
@@ -737,8 +746,13 @@
 
     dom.cellDetail.append(node('h3', null, 'routed experts'));
     const experts = node('div', 'bars');
+    // Routing weights are the model's own and need not sum to 1: the bars show each expert's share.
+    const routed = (trace.experts || []).reduce(function (sum, hit) {
+      return sum + Math.abs(hit.weight);
+    }, 0);
     for (const hit of trace.experts || []) {
-      const row = barRow('expert ' + hit.expert, hit.weight, pct(hit.weight), 'expert-row');
+      const share = routed > 0 ? Math.abs(hit.weight) / routed : 0;
+      const row = barRow('expert ' + hit.expert, share, weight(hit.weight), 'expert-row');
       const button = node('button', 'ghost', 'ablate');
       button.title = 'Ablate expert ' + hit.expert + ' in layer ' + (info ? info.layer : '?');
       button.addEventListener('click', function () {

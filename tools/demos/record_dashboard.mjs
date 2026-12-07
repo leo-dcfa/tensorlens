@@ -1,0 +1,330 @@
+// Records the dashboard GIFs in docs/ from a running engine, by driving a headless Chromium over the
+// DevTools protocol. Needs Node 22+, ffmpeg, and a Chromium binary; nothing is installed.
+//
+//     CHROME=/path/to/chrome-headless-shell node tools/demos/record_dashboard.mjs [lens|interventions] ...
+//
+// TENSORLENS_URL (default http://127.0.0.1:8090) is the engine to record. The recording changes the
+// engine's interventions and clears them when it ends.
+
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const URL_BASE = process.env.TENSORLENS_URL || 'http://127.0.0.1:8090';
+const CHROME = process.env.CHROME;
+const PORT = 9377;
+const WIDTH = 1180;
+const HEIGHT = 1400;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+if (!CHROME) {
+  console.error('set CHROME to a Chromium binary');
+  process.exit(2);
+}
+
+class Browser {
+  async start() {
+    this.profile = mkdtempSync(join(tmpdir(), 'tl-demo-'));
+    this.process = spawn(CHROME, [
+      `--remote-debugging-port=${PORT}`, `--user-data-dir=${this.profile}`, '--headless=new',
+      '--hide-scrollbars', '--force-color-profile=srgb', `--window-size=${WIDTH},${HEIGHT}`, 'about:blank',
+    ], { stdio: 'ignore' });
+    let target;
+    for (let attempt = 0; attempt < 100 && !target; attempt++) {
+      await sleep(100);
+      try {
+        const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+        target = targets.find((entry) => entry.type === 'page');
+      } catch { /* not up yet */ }
+    }
+    if (!target) throw new Error('the browser did not start');
+    this.socket = new WebSocket(target.webSocketDebuggerUrl);
+    this.pending = new Map();
+    this.next = 1;
+    await new Promise((resolve, reject) => {
+      this.socket.onopen = resolve;
+      this.socket.onerror = reject;
+    });
+    this.socket.onmessage = (message) => {
+      const reply = JSON.parse(message.data);
+      const waiter = this.pending.get(reply.id);
+      if (!waiter) return;
+      this.pending.delete(reply.id);
+      if (reply.error) waiter.reject(new Error(reply.error.message));
+      else waiter.resolve(reply.result);
+    };
+    await this.send('Page.enable');
+    await this.send('Runtime.enable');
+    await this.send('Emulation.setDeviceMetricsOverride', {
+      width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false,
+    });
+  }
+
+  send(method, params = {}) {
+    const id = this.next++;
+    this.socket.send(JSON.stringify({ id, method, params }));
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+  }
+
+  /** Run an expression in the page and return its value. */
+  async run(expression) {
+    const reply = await this.send('Runtime.evaluate', {
+      expression, awaitPromise: true, returnByValue: true,
+    });
+    if (reply.exceptionDetails) {
+      throw new Error(reply.exceptionDetails.exception?.description || reply.exceptionDetails.text);
+    }
+    return reply.result.value;
+  }
+
+  async stop() {
+    this.socket?.close();
+    this.process?.kill();
+    await sleep(200);
+    rmSync(this.profile, { recursive: true, force: true });
+  }
+}
+
+/** A recording of one region of the page. */
+class Recording {
+  constructor(browser, name) {
+    this.browser = browser;
+    this.name = name;
+    this.frames = [];
+    this.folder = mkdtempSync(join(tmpdir(), `tl-${name}-`));
+    this.running = false;
+  }
+
+  /** Record the page from the top of `first` to the bottom of `last` (CSS selectors). */
+  async region(first, last, extra = 0) {
+    this.clip = await this.browser.run(`(() => {
+      const a = document.querySelector(${JSON.stringify(first)}).getBoundingClientRect();
+      const b = document.querySelector(${JSON.stringify(last)}).getBoundingClientRect();
+      const top = Math.floor(a.top + scrollY) - 44;
+      return { x: 0, y: top, width: ${WIDTH}, height: Math.ceil(b.bottom + scrollY) + 10 + ${extra} - top, scale: 1 };
+    })()`);
+    await this.browser.run(`(() => {
+      let bar = document.getElementById('demo-caption');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'demo-caption';
+        bar.style.cssText = 'position:absolute;left:0;width:${WIDTH}px;height:36px;line-height:36px;' +
+          'box-sizing:border-box;padding:0 16px;background:#f5c542;color:#111;z-index:1000;' +
+          'font:600 16px/36px -apple-system,Helvetica,Arial,sans-serif;';
+        document.body.append(bar);
+      }
+      bar.style.top = '${this.clip.y}px';
+    })()`);
+  }
+
+  async caption(text) {
+    await this.browser.run(`document.getElementById('demo-caption').textContent = ${JSON.stringify(text)}`);
+  }
+
+  start() {
+    this.running = true;
+    this.loop = (async () => {
+      while (this.running) {
+        const began = Date.now();
+        const shot = await this.browser.send('Page.captureScreenshot', {
+          format: 'png', clip: this.clip, captureBeyondViewport: true,
+        });
+        const file = join(this.folder, `${String(this.frames.length).padStart(5, '0')}.png`);
+        writeFileSync(file, Buffer.from(shot.data, 'base64'));
+        this.frames.push({ file, at: began });
+        await sleep(Math.max(0, 100 - (Date.now() - began)));
+      }
+    })();
+  }
+
+  async finish(width) {
+    this.running = false;
+    await this.loop;
+    const end = Date.now();
+    let list = '';
+    this.frames.forEach((frame, index) => {
+      const until = index + 1 < this.frames.length ? this.frames[index + 1].at : end;
+      list += `file '${frame.file}'\nduration ${Math.max(0.02, (until - frame.at) / 1000).toFixed(3)}\n`;
+    });
+    list += `file '${this.frames[this.frames.length - 1].file}'\n`;
+    const concat = join(this.folder, 'frames.txt');
+    writeFileSync(concat, list);
+    mkdirSync(join(ROOT, 'docs'), { recursive: true });
+    const out = join(ROOT, 'docs', `${this.name}.gif`);
+    execFileSync('ffmpeg', [
+      '-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', concat, '-vf',
+      `fps=10,scale=${width}:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];` +
+        '[b][p]paletteuse=dither=none:diff_mode=rectangle',
+      out,
+    ]);
+    rmSync(this.folder, { recursive: true, force: true });
+    console.log(`${out}: ${this.frames.length} frames`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Driving the dashboard
+// ---------------------------------------------------------------------------------------------------
+
+const set = (id, value) => `(() => {
+  const element = document.getElementById(${JSON.stringify(id)});
+  if (element.type === 'checkbox') { if (element.checked !== ${JSON.stringify(value)}) element.click(); return; }
+  element.value = ${JSON.stringify(value)};
+  element.dispatchEvent(new Event('input', { bubbles: true }));
+  element.dispatchEvent(new Event('change', { bubbles: true }));
+})()`;
+
+async function typeInto(browser, id, text) {
+  await browser.run(set(id, ''));
+  for (let end = 1; end <= text.length; end += 2) {
+    await browser.run(set(id, text.slice(0, end + 1)));
+    await sleep(25);
+  }
+  await browser.run(set(id, text));
+}
+
+async function generate(browser) {
+  await browser.run(`document.getElementById('generate').click()`);
+  await sleep(200);
+  for (let waited = 0; waited < 120000; waited += 100) {
+    if (await browser.run(`document.getElementById('generate').disabled === false`)) return;
+    await sleep(100);
+  }
+  throw new Error('the request did not finish');
+}
+
+const submit = (form) => `document.getElementById(${JSON.stringify(form)}).requestSubmit()`;
+const hide = (selector, hidden) =>
+  `document.querySelectorAll(${JSON.stringify(selector)}).forEach((e) => { e.style.display = ${hidden ? "'none'" : "''"}; })`;
+
+/** Move the pointer over the cell of `position` and `visit` in the token flow. */
+async function hover(browser, position, visit) {
+  const point = await browser.run(`(() => {
+    const box = document.getElementById('flow').getBoundingClientRect();
+    return { x: box.left + 118 + ${position} * 16 + 8, y: box.top + 64 + ${visit} * 10 + 5 };
+  })()`);
+  await browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+}
+
+async function open(browser) {
+  await browser.send('Page.navigate', { url: URL_BASE + '/' });
+  await sleep(300);
+  // Room for the whole grid from the first frame, so the recorded region never changes size.
+  await browser.run(`document.getElementById('flow-wrap').style.minHeight = '560px'`);
+  for (let waited = 0; waited < 20000; waited += 100) {
+    await sleep(100);
+    const ready = await browser.run(
+      `document.getElementById('conn')?.textContent === 'live' && document.querySelectorAll('#ss-layer option').length > 0`,
+    ).catch(() => false);
+    if (ready) return;
+  }
+  throw new Error('the dashboard did not connect');
+}
+
+const scenes = {
+  // Tokens flowing through the visits, then the lens of single cells.
+  async lens(browser) {
+    await open(browser);
+    const recording = new Recording(browser, 'lens');
+    await browser.run(set('max-tokens', '40'));
+    await browser.run(set('colour-mode', 'agreement'));
+    await browser.run(set('prompt', ''));
+    await browser.run(`(() => {
+      window.demoTokens = [];
+      const feed = new WebSocket(location.origin.replace('http', 'ws') + '/lens/ws');
+      feed.onmessage = (message) => {
+        const event = JSON.parse(message.data);
+        if (event.type === 'request_start') window.demoTokens = [];
+        if (event.type === 'token') {
+          window.demoTokens.push({
+            position: event.position, text: event.token.text, generated: event.phase === 'generated',
+          });
+        }
+      };
+    })()`);
+    await recording.region('.panel', '#flow-wrap');
+    await recording.caption('Ask something. Every token is traced through all 48 layer visits while it is generated.');
+    recording.start();
+    await sleep(600);
+    await typeInto(browser, 'prompt', 'What is the capital of France?');
+    await sleep(500);
+    await generate(browser);
+    await sleep(900);
+    await recording.caption('Columns are tokens, rows are layer visits. Colour: the lens already agrees with the final answer.');
+    await sleep(2600);
+    await recording.caption('Point at a cell: what the model would say if it stopped at that visit, and which experts ran.');
+    // The position just before the answer's first " Paris": the cell column where the model decides.
+    const position = await browser.run(`(() => {
+      const index = window.demoTokens.findIndex((t, i) => t.generated && t.text.trim() === 'Paris' && i > 0);
+      return index > 0 ? window.demoTokens[index - 1].position : window.demoTokens.length - 2;
+    })()`);
+    for (const visit of [5, 17, 24, 29, 36, 41, 44, 47]) {
+      await hover(browser, position, visit);
+      await sleep(1100);
+    }
+    await sleep(900);
+    await recording.finish(900);
+  },
+
+  // Steering, then fewer loop passes, then back.
+  async interventions(browser) {
+    await open(browser);
+    await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
+    await browser.run(hide('main > .grid-2:nth-of-type(1)', true));
+    await browser.run(set('raw-mode', true));
+    await browser.run(set('max-tokens', '14'));
+    await browser.run(set('prompt', 'The capital of France is'));
+    await browser.run(set('colour-mode', 'intervened'));
+    const recording = new Recording(browser, 'interventions');
+    await recording.region('.panel', '#form-loop');
+    await recording.caption('The model as published.');
+    recording.start();
+    await sleep(500);
+    await generate(browser);
+    await sleep(1800);
+
+    await recording.caption('Steer the residual stream entering layer 20 towards the token " London".');
+    await browser.run(set('st-layer', '20'));
+    await typeInto(browser, 'st-text', ' London');
+    await browser.run(set('st-scale', '16'));
+    await sleep(700);
+    await browser.run(submit('form-steer'));
+    await sleep(900);
+    await generate(browser);
+    await recording.caption('Same weights, same prompt. The lit row is where the intervention acts.');
+    await sleep(3000);
+
+    await recording.caption('Remove it, and run the looped core once instead of three times.');
+    await browser.run(`document.getElementById('clear-interventions').click()`);
+    await sleep(700);
+    await browser.run(set('loop-passes', '1'));
+    await browser.run(submit('form-loop'));
+    await sleep(900);
+    await generate(browser);
+    await recording.caption('24 layer visits instead of 48, and it still answers.');
+    await sleep(3000);
+
+    await recording.caption('Clear everything: the original tokens come back.');
+    await browser.run(`document.getElementById('clear-interventions').click()`);
+    await sleep(800);
+    await generate(browser);
+    await sleep(2200);
+    await recording.finish(900);
+  },
+};
+
+const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scenes);
+const browser = new Browser();
+try {
+  await browser.start();
+  for (const name of wanted) {
+    if (!scenes[name]) throw new Error(`no scene ${name}`);
+    await scenes[name](browser);
+  }
+} finally {
+  await fetch(URL_BASE + '/lens/interventions', { method: 'DELETE' }).catch(() => {});
+  await browser.stop();
+}

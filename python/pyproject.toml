@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tensorlens"
+version = "0.0.1"
+description = "Python client for a running tensorlens engine: traces, activations, interventions, kernels"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+dependencies = ["numpy>=1.22"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

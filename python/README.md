@@ -1,0 +1,69 @@
+# tensorlens for Python
+
+A small client for a running tensorlens engine. The engine does the work (in Rust and CUDA); this package
+speaks its HTTP API and hands back numpy arrays. It needs Python 3.9+ and numpy, nothing else.
+
+    pip install ./python                  # from the repository root
+    tensorlens serve --model /path/to/model      # the engine, in another terminal
+
+```python
+import tensorlens
+
+lens = tensorlens.connect()               # http://127.0.0.1:8090; api_key="..." for a remote engine
+run = lens.generate("The capital of France is", max_tokens=8)
+
+run.text                                  # ' Paris.\n\nA. Simple\nB'
+run.tokens                                # the token read at each position
+run.resid_norm                            # [position, visit] norm of the residual stream
+run.attn_norm, run.mlp_norm               # what attention and the experts added
+ids, weights = run.experts                # [position, visit, k] routed experts
+run.lens(position=4, visit=47)            # [(' Paris', 0.62), (' the', 0.06), ...]
+run.lens_prob()                           # [position, visit] probability of the token that came next
+run.decided_at()                          # first visit whose top lens candidate is the next token
+
+lens.activation(visit=20, position=4)     # any activation of the last request: float32 [hidden_size]
+lens.activations(position=4)              # [visit, hidden_size]
+```
+
+Changing the model while it runs. Each call returns a handle; use it as a context manager, or call
+`remove()`:
+
+```python
+with lens.steer(layer=20, towards=" London", scale=16):
+    lens.generate("The capital of France is").text      # ' London. London is the capital of London...'
+
+lens.ablate_expert(layer=7, expert=42)
+lens.scale_dim(layer=3, dim=100, factor=0.0, site="attn_out")
+lens.scale_sublayer(layer=21, site="mlp_out", factor=0.0)
+lens.steer(layer=12, towards=my_vector, scale=2.0)      # your own direction, length hidden_size
+lens.loop_passes(1)                                     # run the looped core once
+lens.clear()
+```
+
+Sites are `resid_pre` (the residual stream entering a layer), `attn_out` and `mlp_out`. A looped model visits
+some layers several times: interventions name a *layer* (optionally `passes=[0, 2]`), traces and activations
+name a *visit*; `lens.visits` lists which layer each visit runs.
+
+Kernels and weights:
+
+```python
+lens.kernels()                            # {'matmul_nt': {'active': 'builtin', 'available': [...]}, ...}
+lens.set_kernel("matmul_nt", "plain")     # compiled and swapped in between two tokens
+lens.tensors(); lens.tensor_stats(name)
+```
+
+Also: `lens.chat("question")`, `lens.stream(prompt)` (text pieces as they are produced), `lens.tokenize(text)`,
+`lens.info`.
+
+Things to know:
+
+- Interventions and kernel choices live in the engine, not in the client. They apply to every request the
+  engine serves until removed.
+- `activation` reads the engine's most recent request, so do not share an engine while you read activations.
+- The engine runs one request at a time. Custom Python code cannot run in the middle of a forward pass: the
+  interventions above are what the engine offers.
+
+Tests run against the engine's built-in mock:
+
+    cargo build --release
+    PYTHONPATH=python/src python -m unittest discover python/tests

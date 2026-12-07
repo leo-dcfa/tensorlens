@@ -10,6 +10,30 @@ stream, run the loop fewer times) without restarting anything.
 > **Status: early.** One model, two backends: a CPU reference (about 3 tokens/s) and CUDA (about 50 tokens/s
 > on an RTX 5090, 36 with the lens drawn for every layer visit). See "What works".
 
+## See it
+
+All four recordings are the real engine serving Inkling 2 Mini on one RTX 5090, at real speed.
+
+**Watch tokens go through the model.** Columns are tokens, rows are the 48 layer visits. Colour is the logit
+lens: how much the model, stopped at that visit, already agrees with what it finally said. The answer shows up
+at the end of each loop pass and settles in the last layers.
+
+![the live lens](docs/lens.gif)
+
+**Change it while it runs.** Steer the residual stream towards a token, run the loop once instead of three
+times, take it all back. No restart, same weights.
+
+![interventions](docs/interventions.gif)
+
+**Drive it from Python.** Traces and activations come back as numpy arrays ([`python/`](python/README.md)).
+
+![the Python client](docs/python.gif)
+
+**Replace a GPU kernel.** Every step of the forward pass is a CUDA kernel in a source file. Write your own,
+select it, and the running engine compiles it and uses it from the next token.
+
+![swapping a kernel](docs/kernels.gif)
+
 ## The idea
 
 - **Visits, sites, taps.** A model is a schedule of layer *visits* (a looped model runs some layers several
@@ -36,6 +60,8 @@ stream, run the loop fewer times) without restarting anything.
 | `crates/tl-server` | OpenAI-compatible HTTP API, live lens WebSocket, intervention API, a mock engine |
 | `crates/tl-cli` | the `tensorlens` binary |
 | `web/` | the dashboard (plain HTML/JS, embedded in the binary, no network requests) |
+| `python/` | the Python client: traces and activations as numpy arrays, interventions, kernels |
+| `tools/demos` | how the recordings in this README are made |
 | `tests/fixtures/oracle` | reference activations from an independent implementation |
 | `tools/make_oracle.py` | how those fixtures were made |
 
@@ -81,12 +107,11 @@ Checked on an Apple M5 Max (CPU only), Inkling 2 Mini as published:
     again after an edit to recompile; `builtin` puts the original back. A file that does not compile is
     refused with the compiler's message and the running kernel stays. `kernels/matmul_nt.plain.cu` is an
     example.
-- **An OpenAI-compatible endpoint** (`/v1/chat/completions`, `/v1/completions`, streaming).
+- **An OpenAI-compatible endpoint** (`/v1/chat/completions`, `/v1/completions`, streaming). With
+  `"lens": {"trace": true}` in the request, the response carries the trace of every token.
+- **A Python client** (`python/`): `tensorlens.connect().generate(...)` returns the text with per-visit
+  norms, routed experts and the lens as numpy arrays; interventions are context managers.
 
-![dashboard](docs/dashboard.png)
-
-*Colour: the probability the logit lens at each visit gives to the token the model finally chose. The answer
-" Paris" becomes visible at the end of each loop pass and settles in the coda.*
 
 ## What does not work yet
 
@@ -100,6 +125,8 @@ Checked on an Apple M5 Max (CPU only), Inkling 2 Mini as published:
 - Text only (no vision tower), no draft head, one request at a time, context capped at 8192.
 - Special-token text typed inside a chat message is tokenised as control tokens.
 - One model. Attention patterns are not exposed yet, and there is no activation patching between two prompts.
+- Python code cannot run inside a forward pass (no custom hooks): the client drives the engine's own
+  interventions over HTTP.
 
 ## Running
 

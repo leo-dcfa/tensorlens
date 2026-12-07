@@ -1631,3 +1631,85 @@ async fn a_stalled_streaming_client_is_cut_off_and_frees_the_queue() {
     );
     assert!(text.ends_with("data: [DONE]\n\n"));
 }
+
+// ---------------------------------------------------------------------------------------------
+// The trace in the response body
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_completion_returns_its_trace_when_asked() {
+    let app = router(state());
+    let plain = run_raw(&app, "hello world", 3).await;
+    assert!(plain.get("lens").is_none(), "a trace nobody asked for");
+
+    let (status, bytes) = send(
+        &app,
+        post(
+            "/v1/completions",
+            &json!({
+                "prompt": "hello world",
+                "max_tokens": 3,
+                "lens": { "trace": true, "top_k": 2, "next_top_k": 4 },
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let body = json(&bytes);
+    let tokens = body["lens"]["tokens"].as_array().expect("lens.tokens");
+    assert!(body["lens"]["generation_seconds"].as_f64().unwrap() >= 0.0);
+    assert!(body["lens"]["prompt_seconds"].is_number());
+    let prompt = body["usage"]["prompt_tokens"].as_u64().unwrap() as usize;
+    assert!(tokens.len() >= prompt + 2, "{} token events", tokens.len());
+    for (index, token) in tokens.iter().enumerate() {
+        assert_eq!(token["type"], "token");
+        assert_eq!(token["request_id"], body["id"]);
+        assert_eq!(token["position"], index as u64);
+        assert_eq!(token["next"].as_array().unwrap().len(), 4);
+        let visits = token["visits"].as_array().unwrap();
+        assert!(!visits.is_empty());
+        assert!(visits
+            .iter()
+            .all(|visit| visit["lens"].as_array().unwrap().len() == 2));
+    }
+
+    // Prompt tokens can be left out, and the lens switched off.
+    let (_, bytes) = send(
+        &app,
+        post(
+            "/v1/chat/completions",
+            &json!({
+                "messages": [{ "role": "user", "content": "hi" }],
+                "max_tokens": 3,
+                "lens": { "trace": true, "top_k": 0, "trace_prompt": false },
+            }),
+        ),
+    )
+    .await;
+    let body = json(&bytes);
+    let tokens = body["lens"]["tokens"].as_array().expect("lens.tokens");
+    assert!(tokens
+        .iter()
+        .filter(|token| !token["visits"].as_array().unwrap().is_empty())
+        .all(|token| token["phase"] == "generated"
+            && token["visits"][0]["lens"].as_array().unwrap().is_empty()));
+
+    for bad in [
+        json!({ "prompt": "x", "stream": true, "lens": { "trace": true } }),
+        json!({ "prompt": "x", "lens": { "top_k": 200 } }),
+        json!({ "prompt": "x", "lens": { "tracee": true } }),
+    ] {
+        let (status, bytes) = send(&app, post("/v1/completions", &bad)).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+}

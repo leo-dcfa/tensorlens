@@ -32,12 +32,62 @@ const DEFAULT_MAX_TOKENS: u32 = 256;
 const LENS_TOP_K: u8 = 8;
 const NEXT_TOP_K: u8 = 5;
 
-fn lens_options() -> LensOptions {
-    LensOptions {
-        trace_prompt: true,
-        logit_lens_top_k: LENS_TOP_K,
-        next_top_k: NEXT_TOP_K,
+/// The most lens or next-token candidates a request may ask for.
+const MAX_TOP_K: u8 = 50;
+
+/// The tensorlens extension of a completion request: `"lens": {...}` beside the OpenAI fields.
+#[derive(Deserialize, Default, Clone, Copy)]
+#[serde(default, deny_unknown_fields)]
+struct LensRequest {
+    /// Return the per-visit trace of every token in the response body, under `lens.tokens`. Without it the
+    /// trace only goes to the live feed. Not available with `stream: true`.
+    trace: bool,
+    /// Logit-lens candidates per visit; 0 turns the lens off.
+    top_k: Option<u8>,
+    /// Candidates in the real next-token distribution.
+    next_top_k: Option<u8>,
+    /// Trace the prompt tokens as well as the generated ones.
+    trace_prompt: Option<bool>,
+}
+
+fn lens_options(request: LensRequest, stream: bool) -> ApiResult<LensOptions> {
+    let options = LensOptions {
+        trace_prompt: request.trace_prompt.unwrap_or(true),
+        logit_lens_top_k: request.top_k.unwrap_or(LENS_TOP_K),
+        next_top_k: request.next_top_k.unwrap_or(NEXT_TOP_K),
+    };
+    if options.logit_lens_top_k > MAX_TOP_K || options.next_top_k > MAX_TOP_K {
+        return Err(ApiError::invalid(format!(
+            "lens.top_k and lens.next_top_k must be at most {MAX_TOP_K}"
+        )));
     }
+    if request.trace && stream {
+        return Err(ApiError::invalid(
+            "lens.trace returns the trace in the response body, which needs stream: false",
+        ));
+    }
+    Ok(options)
+}
+
+/// What a request with `lens.trace` gets back beside the text.
+#[derive(Default)]
+struct Trace {
+    /// The token events of the request, in order.
+    tokens: Vec<LensEvent>,
+    prompt_seconds: f32,
+    generation_seconds: f32,
+}
+
+/// Add the response's `lens` member.
+fn with_trace(mut body: Value, trace: Option<Trace>) -> Value {
+    if let Some(trace) = trace {
+        body["lens"] = json!({
+            "tokens": trace.tokens,
+            "prompt_seconds": trace.prompt_seconds,
+            "generation_seconds": trace.generation_seconds,
+        });
+    }
+    body
 }
 
 fn default_max_tokens() -> u32 {
@@ -63,6 +113,8 @@ struct ChatRequest {
     seed: Option<u64>,
     #[serde(default)]
     stream: bool,
+    #[serde(default)]
+    lens: LensRequest,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +132,8 @@ struct CompletionRequest {
     seed: Option<u64>,
     #[serde(default)]
     stream: bool,
+    #[serde(default)]
+    lens: LensRequest,
 }
 
 fn parse_body<T: for<'de> Deserialize<'de>>(body: &Bytes) -> ApiResult<T> {
@@ -214,19 +268,37 @@ fn deliver(
     }
 }
 
-/// Run one request to the end, publishing every event, and answer with the summary. Dropping the returned
-/// future (the client went away) sets the flag and stops the run at its next event.
+/// Run one request to the end, publishing every event, and answer with the summary and, when `collect` is
+/// set, the request's trace. Dropping the returned future (the client went away) sets the flag and
+/// stops the run at its next event.
 async fn run_to_completion(
     state: &AppState,
     request: GenerateRequest,
-) -> ApiResult<GenerateSummary> {
+    collect: bool,
+) -> ApiResult<(GenerateSummary, Option<Trace>)> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let guard = CancelOnDrop(cancelled.clone());
     let permit = state.queue().await;
     let engine = state.engine().clone();
     let events = state.events().clone();
     let result = tokio::task::spawn_blocking(move || {
+        let mut trace = collect.then(Trace::default);
         let mut sink = |event: LensEvent| {
+            match (trace.as_mut(), &event) {
+                (Some(trace), LensEvent::Token { .. }) => trace.tokens.push(event.clone()),
+                (
+                    Some(trace),
+                    LensEvent::RequestEnd {
+                        prompt_seconds,
+                        generation_seconds,
+                        ..
+                    },
+                ) => {
+                    trace.prompt_seconds = *prompt_seconds;
+                    trace.generation_seconds = *generation_seconds;
+                }
+                _ => {}
+            }
             let _ = events.send(event);
             if cancelled.load(Ordering::SeqCst) {
                 ControlFlow::Break(())
@@ -236,7 +308,7 @@ async fn run_to_completion(
         };
         let summary = engine.generate(&request, &mut sink);
         drop(permit);
-        summary
+        summary.map(|summary| (summary, trace))
     })
     .await
     .map_err(|error| ApiError::internal(format!("the engine task failed: {error}")))?;
@@ -481,26 +553,29 @@ pub(crate) async fn chat_completions(
         max_new_tokens: max_new_tokens(request.max_tokens, &info),
         sampling: sampling(request.temperature, request.top_p, request.seed)?,
         stop_ids: state.engine().stop_ids(),
-        lens: lens_options(),
+        lens: lens_options(request.lens, request.stream)?,
     };
     let prompt_len = generate.prompt.len();
     if request.stream {
         Ok(stream_generation(&state, generate, prompt_len, Shape::Chat).await)
     } else {
         let id = generate.request_id.clone();
-        let summary = run_to_completion(&state, generate).await?;
-        Ok(Json(json!({
-            "id": id,
-            "object": "chat.completion",
-            "created": now(),
-            "model": info.name,
-            "choices": [{
-                "index": 0,
-                "message": { "role": "assistant", "content": summary.text },
-                "finish_reason": finish_reason(summary.finish_reason),
-            }],
-            "usage": usage(&summary),
-        }))
+        let (summary, trace) = run_to_completion(&state, generate, request.lens.trace).await?;
+        Ok(Json(with_trace(
+            json!({
+                "id": id,
+                "object": "chat.completion",
+                "created": now(),
+                "model": info.name,
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": summary.text },
+                    "finish_reason": finish_reason(summary.finish_reason),
+                }],
+                "usage": usage(&summary),
+            }),
+            trace,
+        ))
         .into_response())
     }
 }
@@ -531,27 +606,30 @@ pub(crate) async fn completions(State(state): State<AppState>, body: Bytes) -> A
         max_new_tokens: max_new_tokens(request.max_tokens, &info),
         sampling: sampling(request.temperature, request.top_p, request.seed)?,
         stop_ids: state.engine().stop_ids(),
-        lens: lens_options(),
+        lens: lens_options(request.lens, request.stream)?,
     };
     let prompt_len = generate.prompt.len();
     if request.stream {
         Ok(stream_generation(&state, generate, prompt_len, Shape::Raw).await)
     } else {
         let id = generate.request_id.clone();
-        let summary = run_to_completion(&state, generate).await?;
-        Ok(Json(json!({
-            "id": id,
-            "object": "text_completion",
-            "created": now(),
-            "model": info.name,
-            "choices": [{
-                "index": 0,
-                "text": summary.text,
-                "logprobs": Value::Null,
-                "finish_reason": finish_reason(summary.finish_reason),
-            }],
-            "usage": usage(&summary),
-        }))
+        let (summary, trace) = run_to_completion(&state, generate, request.lens.trace).await?;
+        Ok(Json(with_trace(
+            json!({
+                "id": id,
+                "object": "text_completion",
+                "created": now(),
+                "model": info.name,
+                "choices": [{
+                    "index": 0,
+                    "text": summary.text,
+                    "logprobs": Value::Null,
+                    "finish_reason": finish_reason(summary.finish_reason),
+                }],
+                "usage": usage(&summary),
+            }),
+            trace,
+        ))
         .into_response())
     }
 }

@@ -1,0 +1,147 @@
+"""One finished request and what the engine saw inside it."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+Candidates = List[Tuple[str, float]]
+
+
+class Run:
+    """The answer to one request, with the trace of every token through every layer visit.
+
+    Arrays are indexed ``[position, visit]``. A position is a place in the sequence, prompt tokens first;
+    ``tokens[p]`` is the token the model read there. A visit is one execution of a layer, in the order the
+    model runs them (a looped model visits its core layers several times); ``visits`` describes each.
+    """
+
+    def __init__(self, body: Dict[str, Any], visits: List[Dict[str, Any]]):
+        choice = body["choices"][0]
+        self.id: str = body["id"]
+        self.text: str = choice["text"] if "text" in choice else choice["message"]["content"]
+        self.finish_reason: str = choice["finish_reason"]
+        self.prompt_tokens: int = body["usage"]["prompt_tokens"]
+        self.generated_tokens: int = body["usage"]["completion_tokens"]
+        #: The visit schedule this request ran, as in ``Client.visits``.
+        self.visits = visits
+        lens = body.get("lens", {})
+        #: Seconds the engine spent reading the prompt, and producing the answer.
+        self.prompt_seconds: float = lens.get("prompt_seconds", 0.0)
+        self.generation_seconds: float = lens.get("generation_seconds", 0.0)
+        # Only positions that were traced: with trace_prompt=False the prompt has no visits.
+        events = [event for event in lens.get("tokens", []) if event["visits"]]
+        self._events = events
+        #: Sequence position of each traced token.
+        self.positions = np.array([event["position"] for event in events], dtype=np.int64)
+        #: The token read at each traced position.
+        self.tokens: List[str] = [event["token"]["text"] for event in events]
+        self.token_ids = np.array([event["token"]["id"] for event in events], dtype=np.int64)
+        #: True where the position is a token the model produced.
+        self.generated = np.array([event["phase"] == "generated" for event in events], dtype=bool)
+
+    def __repr__(self) -> str:
+        return (
+            f"Run({self.text!r}, {self.prompt_tokens} prompt + {self.generated_tokens} generated tokens, "
+            f"{len(self.tokens)} traced x {len(self.visits)} visits, {self.tokens_per_second:.0f} tokens/s)"
+        )
+
+    @property
+    def tokens_per_second(self) -> float:
+        """Generation speed as the engine measured it (tracing and the lens included)."""
+        if self.generation_seconds <= 0:
+            return 0.0
+        return self.generated_tokens / self.generation_seconds
+
+    def __len__(self) -> int:
+        return len(self._events)
+
+    def _field(self, name: str, dtype: Any = np.float32) -> np.ndarray:
+        return np.array(
+            [[visit[name] for visit in event["visits"]] for event in self._events], dtype=dtype
+        ).reshape(len(self._events), -1)
+
+    @property
+    def resid_norm(self) -> np.ndarray:
+        """L2 norm of the residual stream entering each visit."""
+        return self._field("resid_norm")
+
+    @property
+    def attn_norm(self) -> np.ndarray:
+        """L2 norm of what attention added in each visit."""
+        return self._field("attn_norm")
+
+    @property
+    def mlp_norm(self) -> np.ndarray:
+        """L2 norm of what the MLP or the routed experts added in each visit."""
+        return self._field("mlp_norm")
+
+    @property
+    def intervened(self) -> np.ndarray:
+        """True where an active intervention changed something."""
+        return self._field("intervened", bool)
+
+    @property
+    def experts(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The routed experts: ``(ids, weights)``, each ``[position, visit, k]``, strongest first.
+
+        A slot that routed to nothing (a dense layer, or ablations that left fewer experts) has id -1 and
+        weight 0.
+        """
+        width = max(
+            (len(visit["experts"]) for event in self._events for visit in event["visits"]), default=0
+        )
+        shape = (len(self._events), len(self._events[0]["visits"]) if self._events else 0, width)
+        ids = np.full(shape, -1, dtype=np.int32)
+        weights = np.zeros(shape, dtype=np.float32)
+        for p, event in enumerate(self._events):
+            for v, visit in enumerate(event["visits"]):
+                for k, hit in enumerate(visit["experts"]):
+                    ids[p, v, k] = hit["expert"]
+                    weights[p, v, k] = hit["weight"]
+        return ids, weights
+
+    def lens(self, position: int, visit: int) -> Candidates:
+        """The logit lens at one cell: what the model would say if it stopped before this visit."""
+        cell = self._events[position]["visits"][visit]["lens"]
+        return [(candidate["token"]["text"], candidate["prob"]) for candidate in cell]
+
+    def next(self, position: int) -> Candidates:
+        """The model's real next-token candidates after ``position``."""
+        return [(c["token"]["text"], c["prob"]) for c in self._events[position]["next"]]
+
+    def lens_prob(self, token: Optional[int] = None) -> np.ndarray:
+        """Probability the lens gives a token at every cell, ``[position, visit]``.
+
+        With ``token`` (an id) it follows that one token. Without, each position follows the token that
+        really came next there: this is "when did the model make up its mind". Cells where the token is not
+        among the lens candidates the request asked for are 0, so ask for a larger ``lens_top_k`` to see
+        small probabilities.
+        """
+        out = np.zeros((len(self._events), len(self.visits)), dtype=np.float32)
+        for p, event in enumerate(self._events):
+            target = token if token is not None else self._next_id(p)
+            for v, visit in enumerate(event["visits"]):
+                for candidate in visit["lens"]:
+                    if candidate["token"]["id"] == target:
+                        out[p, v] = candidate["prob"]
+        return out
+
+    def decided_at(self) -> np.ndarray:
+        """For each position, the first visit whose top lens candidate is the token that came next (-1: none)."""
+        out = np.full(len(self._events), -1, dtype=np.int64)
+        for p, event in enumerate(self._events):
+            target = self._next_id(p)
+            for v, visit in enumerate(event["visits"]):
+                if visit["lens"] and visit["lens"][0]["token"]["id"] == target:
+                    out[p] = v
+                    break
+        return out
+
+    def _next_id(self, index: int) -> Optional[int]:
+        """The id of the token that followed traced position ``index``."""
+        if index + 1 < len(self._events) and self.positions[index + 1] == self.positions[index] + 1:
+            return int(self.token_ids[index + 1])
+        following = self._events[index]["next"]
+        return following[0]["token"]["id"] if following else None

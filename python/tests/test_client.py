@@ -1,0 +1,153 @@
+"""Runs the client against `tensorlens serve --mock`, the engine's deterministic stand-in.
+
+    cargo build --release
+    PYTHONPATH=python/src python -m unittest discover python/tests
+
+Set TENSORLENS_BIN to use another binary. Skipped when there is none.
+"""
+
+import os
+import socket
+import subprocess
+import time
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import tensorlens
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARY = Path(os.environ.get("TENSORLENS_BIN", ROOT / "target" / "release" / "tensorlens"))
+
+
+@unittest.skipUnless(BINARY.exists(), f"no engine binary at {BINARY}")
+class ClientTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        cls.server = subprocess.Popen(
+            [str(BINARY), "serve", "--mock", "--port", str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        cls.lens = tensorlens.Client(f"http://127.0.0.1:{port}")
+        for _ in range(100):
+            try:
+                cls.lens.info
+                return
+            except tensorlens.TensorlensError:
+                time.sleep(0.05)
+        cls.tearDownClass()
+        raise RuntimeError("the mock engine did not start")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.terminate()
+        cls.server.wait(timeout=10)
+
+    def setUp(self):
+        self.lens.clear()
+
+    def test_a_run_carries_text_and_a_trace_of_every_cell(self):
+        run = self.lens.generate("hello world", max_tokens=5, lens_top_k=3)
+        visits = len(self.lens.visits)
+        self.assertTrue(run.text)
+        self.assertEqual(run.generated_tokens, 5)
+        self.assertGreater(run.tokens_per_second, 0)
+        self.assertEqual(len(run), len(run.tokens))
+        self.assertGreaterEqual(len(run), run.prompt_tokens + 4)
+        for array in (run.resid_norm, run.attn_norm, run.mlp_norm, run.intervened, run.lens_prob()):
+            self.assertEqual(array.shape, (len(run), visits))
+        self.assertTrue((run.resid_norm > 0).all())
+        ids, weights = run.experts
+        self.assertEqual(ids.shape, weights.shape)
+        self.assertEqual(ids.shape[:2], (len(run), visits))
+        self.assertEqual(len(run.lens(0, 0)), 3)
+        self.assertEqual(len(run.next(0)), 5)
+        self.assertEqual(run.decided_at().shape, (len(run),))
+        self.assertEqual(list(run.positions), list(range(len(run))))
+        self.assertFalse(run.generated[0])
+        self.assertTrue(run.generated[-1])
+
+    def test_the_prompt_can_be_left_untraced_and_chat_is_templated(self):
+        run = self.lens.chat("hi", max_tokens=4, trace_prompt=False, lens_top_k=0)
+        self.assertTrue(run.generated.all())
+        self.assertEqual(run.positions[0], run.prompt_tokens)
+        self.assertEqual(run.lens(0, 0), [])
+        self.assertFalse(run.lens_prob().any())
+
+    def test_streaming_yields_the_same_text(self):
+        whole = self.lens.generate("hello world", max_tokens=6).text
+        self.assertEqual("".join(self.lens.stream("hello world", max_tokens=6)), whole)
+
+    def test_activations_are_arrays_of_the_hidden_size(self):
+        self.lens.generate("hello world", max_tokens=2)
+        width = self.lens.info["hidden_size"]
+        vector = self.lens.activation(visit=1, position=0, site="attn_out")
+        self.assertEqual(vector.shape, (width,))
+        self.assertEqual(vector.dtype, np.float32)
+        self.assertEqual(self.lens.activations(0, visits=[0, 2]).shape, (2, width))
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.activation(0, 0, site="nowhere")
+
+    def test_interventions_apply_until_removed(self):
+        layer = self.lens.visits[0]["layer"]
+        with self.lens.scale_sublayer(layer, "mlp_out", 0.0) as handle:
+            self.assertEqual([entry["id"] for entry in self.lens.interventions()], [handle.id])
+            run = self.lens.generate("hello world", max_tokens=2)
+            touched = [v for v, visit in enumerate(run.visits) if visit["layer"] == layer]
+            self.assertTrue(run.intervened[:, touched].all())
+            self.assertTrue((run.mlp_norm[:, touched] == 0).all())
+        self.assertEqual(self.lens.interventions(), [])
+        self.assertFalse(self.lens.generate("hello world", max_tokens=2).intervened.any())
+
+    def test_every_kind_of_intervention_is_accepted(self):
+        width = self.lens.info["hidden_size"]
+        token = self.lens.tokenize("hello")[0]
+        handles = [
+            self.lens.ablate_expert(0, 1),
+            self.lens.scale_dim(0, 3, 0.5, site="attn_out", passes=[0]),
+            self.lens.steer(0, token["id"], scale=2.0),
+            self.lens.steer(0, np.ones(width), scale=0.1, site="mlp_out"),
+        ]
+        self.assertEqual(len(self.lens.interventions()), len(handles))
+        handles[0].remove()
+        handles[0].remove()
+        self.assertEqual(len(self.lens.interventions()), len(handles) - 1)
+        self.lens.clear()
+        self.assertEqual(self.lens.interventions(), [])
+
+    def test_loop_passes_changes_the_schedule(self):
+        full = len(self.lens.visits)
+        with self.lens.loop_passes(1):
+            short = len(self.lens.visits)
+            run = self.lens.generate("hello world", max_tokens=2)
+            self.assertEqual(run.resid_norm.shape[1], short)
+        self.assertLess(short, full)
+        self.assertEqual(len(self.lens.visits), full)
+
+    def test_kernels_swap_and_weights_are_listed(self):
+        kernels = self.lens.kernels()
+        op, slot = next((op, slot) for op, slot in kernels.items() if len(slot["available"]) > 1)
+        other = next(name for name in slot["available"] if name != slot["active"])
+        self.assertEqual(self.lens.set_kernel(op, other)["active"], other)
+        self.lens.set_kernel(op, slot["active"])
+        tensors = self.lens.tensors()
+        self.assertTrue(tensors)
+        self.assertGreater(self.lens.tensor_stats(tensors[0]["name"])["count"], 0)
+
+    def test_errors_carry_the_engines_message(self):
+        with self.assertRaises(tensorlens.TensorlensError) as caught:
+            self.lens.set_kernel("no_such_op", "x")
+        self.assertEqual(caught.exception.status, 400)
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.token_id("two words here")
+        with self.assertRaises(tensorlens.TensorlensError) as caught:
+            tensorlens.connect("http://127.0.0.1:9", timeout=2)
+        self.assertIsNone(caught.exception.status)
+
+
+if __name__ == "__main__":
+    unittest.main()

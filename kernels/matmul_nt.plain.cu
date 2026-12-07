@@ -1,7 +1,7 @@
 // An example replacement kernel: the matrix product with one thread doing each sum alone.
 //
 // Start the engine with `--kernel-dir kernels`, then pick `plain` for the `matmul_nt` slot in the
-// dashboard (or POST /lens/kernels). It is about ten times slower than the built-in. It adds the same
+// dashboard (or POST /lens/kernels). It is several times slower than the built-in. It adds the same
 // products in a different order, and this model is sensitive to the last bit (see the README), so a long
 // continuation can differ in places. It is here to show the shape of a replacement, not to be used.
 //
