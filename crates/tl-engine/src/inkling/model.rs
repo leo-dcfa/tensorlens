@@ -8,7 +8,6 @@ use crate::inkling::config::ModelConfig;
 use crate::inkling::interventions::VisitIntervention;
 use crate::inkling::layer::{LayerPlan, LayerWeights, VisitRecord};
 use crate::inkling::loop_messages;
-use crate::inkling::moe::ExpertContribution;
 use crate::inkling::profile::{self, Stage};
 use crate::inkling::schedule::Schedule;
 use crate::inkling::state::RunState;
@@ -513,24 +512,6 @@ impl Model {
             .moe
             .forward(&self.checkpoint, &self.experts, layer, x, rows, &[])?;
         Ok(output.values)
-    }
-
-    /// The weighted output of every routed expert of one layer, for inspection.
-    ///
-    /// Each entry is `(token, expert, routing probability, weighted expert output)`.
-    pub fn expert_contributions(
-        &self,
-        layer: usize,
-        x: &[f32],
-        rows: usize,
-    ) -> Result<Vec<ExpertContribution>> {
-        let weights = self
-            .layers
-            .get(layer)
-            .ok_or_else(|| anyhow::anyhow!("layer {layer} does not exist"))?;
-        weights
-            .moe
-            .contributions(&self.checkpoint, &self.experts, layer, x, rows)
     }
 
     /// The index of the highest logit in the last row of `logits`.

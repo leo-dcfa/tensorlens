@@ -165,9 +165,21 @@ pub fn compile(
                     scale,
                     ..
                 } => {
+                    // The direction is a *unit* vector: a token's unembedding row is normalised here, so
+                    // the same scale means the same strength for every token, and `Token(id)` and the
+                    // equivalent `Vector` produce the same change.
                     let vector = match direction {
                         SteerDirection::Vector(vector) => vector.clone(),
-                        SteerDirection::Token(id) => model.unembedding_row(*id)?,
+                        SteerDirection::Token(id) => {
+                            let row = model.unembedding_row(*id)?;
+                            let norm = row.iter().map(|value| value * value).sum::<f32>().sqrt();
+                            if norm <= 0.0 || !norm.is_finite() {
+                                bail!(
+                                    "token {id}'s unembedding row has no direction to steer along"
+                                );
+                            }
+                            row.iter().map(|value| value / norm).collect()
+                        }
                     };
                     if vector.len() != width {
                         bail!(

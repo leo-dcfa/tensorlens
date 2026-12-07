@@ -49,6 +49,9 @@ pub struct EngineOptions {
     pub expert_cache_gib: Option<f64>,
     /// Worker threads for the matrix products (`None`, or an already-initialised pool: unchanged).
     pub threads: Option<usize>,
+    /// How many token positions of the last request keep their site activations readable
+    /// (`None`: [`MAX_STORED_POSITIONS`]). Reads beyond it are `Invalid`; the request itself is unaffected.
+    pub stored_positions: Option<u32>,
 }
 
 /// The three site activations of one visit, stored as `f16` bit patterns to halve their size.
@@ -76,6 +79,8 @@ pub struct InklingEngine {
     chat: ChatRenderer,
     stop_ids: Vec<u32>,
     name: String,
+    /// How many positions of the last request keep their site activations.
+    stored_positions: usize,
     state: Mutex<EngineState>,
     next_id: AtomicU64,
 }
@@ -118,6 +123,11 @@ impl InklingEngine {
             }
             None => None,
         };
+        let stored_positions = match options.stored_positions {
+            Some(0) => bail!("stored_positions must be positive"),
+            Some(cap) => cap as usize,
+            None => MAX_STORED_POSITIONS as usize,
+        };
         let config = ModelConfig::load(directory)?;
         let model = Model::load_with_cache(directory, cache_bytes)?;
         let tokenizer = TokenizerFile::load(directory)?;
@@ -143,6 +153,7 @@ impl InklingEngine {
             chat,
             stop_ids,
             name,
+            stored_positions,
             state: Mutex::new(EngineState::default()),
             next_id: AtomicU64::new(1),
         })
@@ -197,10 +208,7 @@ impl Engine for InklingEngine {
             .into_iter()
             .map(|id| TokenInfo {
                 id,
-                text: self
-                    .tokenizer
-                    .piece(id)
-                    .unwrap_or_else(|| format!("<{id}>")),
+                text: self.tokenizer.piece(id),
             })
             .collect())
     }
@@ -231,6 +239,15 @@ impl Engine for InklingEngine {
                 "the prompt must not be empty".to_string(),
             ));
         }
+        // Sampling parameters the trait's contract cannot honour are refused rather than quietly changed: a
+        // nucleus of zero positions is not "keep the top token", it is a request the caller must spell out
+        // (temperature 0) instead.
+        let top_p = request.sampling.top_p;
+        if !top_p.is_finite() || top_p <= 0.0 || top_p > 1.0 {
+            return Err(EngineError::Invalid(format!(
+                "top_p must be in (0, 1], got {top_p}"
+            )));
+        }
         let prompt_len = request.prompt.len();
         let max_new = request.max_new_tokens as usize;
         if prompt_len + max_new > MAX_CONTEXT as usize {
@@ -258,18 +275,19 @@ impl Engine for InklingEngine {
             record_sublayers: false,
         };
         let mut state = self.model.new_state_for(schedule.len());
-        let mut storage = SiteStorage::new(schedule.len(), self.model.hidden_size());
-        self.state.lock().last = None;
+        let mut storage = SiteStorage::new(
+            schedule.len(),
+            self.model.hidden_size(),
+            self.stored_positions,
+        );
+        // The previous request's activations stay readable until this one has produced its own.
 
         let prompt_tokens: Vec<TokenInfo> = request
             .prompt
             .iter()
             .map(|id| TokenInfo {
                 id: *id,
-                text: self
-                    .tokenizer
-                    .piece(*id)
-                    .unwrap_or_else(|| format!("<{id}>")),
+                text: self.tokenizer.piece(*id),
             })
             .collect();
         if sink(LensEvent::RequestStart {
@@ -358,10 +376,7 @@ impl Engine for InklingEngine {
                 phase: TokenPhase::Generated,
                 token: TokenInfo {
                     id: next,
-                    text: self
-                        .tokenizer
-                        .piece(next)
-                        .unwrap_or_else(|| format!("<{next}>")),
+                    text: self.tokenizer.piece(next),
                 },
                 visits: traces.into_iter().next().unwrap_or_default(),
                 next: candidates(row, next_top, &self.tokenizer),
@@ -478,6 +493,14 @@ impl Engine for InklingEngine {
                     .collect(),
             },
             KernelSlot {
+                op: "expert_matmul".to_string(),
+                active: ops::expert_matmul_implementation().to_string(),
+                available: ops::EXPERT_MATMUL_IMPLEMENTATIONS
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect(),
+            },
+            KernelSlot {
                 op: "expert_decode".to_string(),
                 active: moe::expert_decode_implementation().to_string(),
                 available: EXPERT_DECODE_IMPLEMENTATIONS
@@ -491,6 +514,7 @@ impl Engine for InklingEngine {
     fn set_kernel(&self, op: &str, implementation: &str) -> Result<()> {
         let known = match op {
             "matmul" => ops::set_matmul_implementation(implementation),
+            "expert_matmul" => ops::set_expert_matmul_implementation(implementation),
             "expert_decode" => moe::set_expert_decode_implementation(implementation),
             other => return Err(EngineError::Invalid(format!("unknown kernel op {other:?}"))),
         };
@@ -543,10 +567,7 @@ impl InklingEngine {
                             .map(|(id, prob)| Candidate {
                                 token: TokenInfo {
                                     id: *id,
-                                    text: self
-                                        .tokenizer
-                                        .piece(*id)
-                                        .unwrap_or_else(|| format!("<{id}>")),
+                                    text: self.tokenizer.piece(*id),
                                 },
                                 prob: *prob,
                             })
@@ -589,25 +610,31 @@ impl InklingEngine {
 struct SiteStorage {
     visits: usize,
     width: usize,
+    /// Positions kept (never more than `cap`).
     positions: usize,
+    /// Positions received, capped only by the request: the order check uses this, so a request longer than
+    /// the cap keeps running (it just stops storing).
+    received: usize,
+    /// How many positions may be kept.
+    cap: usize,
     resid: Vec<Vec<u16>>,
     attn: Vec<Vec<u16>>,
     mlp: Vec<Vec<u16>>,
     bytes: usize,
-    too_large: bool,
 }
 
 impl SiteStorage {
-    fn new(visits: usize, width: usize) -> Self {
+    fn new(visits: usize, width: usize, cap: usize) -> Self {
         Self {
             visits,
             width,
             positions: 0,
+            received: 0,
+            cap,
             resid: vec![Vec::new(); visits],
             attn: vec![Vec::new(); visits],
             mlp: vec![Vec::new(); visits],
             bytes: 0,
-            too_large: false,
         }
     }
 
@@ -618,19 +645,25 @@ impl SiteStorage {
             .first()
             .map(|record| record.resid_norm.len())
             .unwrap_or(0);
-        let added = self.visits * rows * self.width * 3 * std::mem::size_of::<u16>();
-        if self.too_large
-            || offset + rows > MAX_STORED_POSITIONS as usize
-            || self.bytes + added > MAX_STORED_BYTES
-        {
-            self.too_large = true;
-            self.clear();
-            return Ok(());
+        // The order check is against what the request has *received*, not what has been kept: once the cap
+        // is full a long request keeps calling with new offsets, which are perfectly in order.
+        if offset != self.received {
+            return Err(EngineError::Invalid(format!(
+                "site storage received position {offset} out of order (expected {})",
+                self.received
+            )));
         }
-        if offset != 0 && offset != self.positions {
-            return Err(EngineError::Invalid(
-                "site storage received positions out of order".to_string(),
-            ));
+        self.received = offset + rows;
+        // Keep the first `cap` positions and stop; the request itself is unaffected.
+        let room = self.cap.saturating_sub(self.positions);
+        let bytes_per_position = self.visits * self.width * 3 * std::mem::size_of::<u16>();
+        let by_bytes = MAX_STORED_BYTES
+            .saturating_sub(self.bytes)
+            .checked_div(bytes_per_position.max(1))
+            .unwrap_or(0);
+        let keep = rows.min(room).min(by_bytes);
+        if keep == 0 {
+            return Ok(());
         }
         for (visit, record) in output.visits.iter().enumerate() {
             for (slot, values) in [
@@ -639,29 +672,19 @@ impl SiteStorage {
                 (&mut self.mlp, &record.mlp_out),
             ] {
                 slot[visit].extend(
-                    values
+                    values[..keep * self.width]
                         .iter()
                         .map(|value| half::f16::from_f32(*value).to_bits()),
                 );
             }
         }
-        self.positions = offset + rows;
-        self.bytes += added;
+        self.positions += keep;
+        self.bytes += keep * bytes_per_position;
         Ok(())
     }
 
-    fn clear(&mut self) {
-        for slot in [&mut self.resid, &mut self.attn, &mut self.mlp] {
-            for values in slot.iter_mut() {
-                values.clear();
-            }
-        }
-        self.bytes = 0;
-        self.positions = 0;
-    }
-
     fn finish(self) -> Option<LastRequest> {
-        if self.too_large {
+        if self.positions == 0 {
             return None;
         }
         let mut resid = self.resid.into_iter();
@@ -697,7 +720,7 @@ fn candidates(logits: &[f32], k: usize, tokenizer: &TokenizerFile) -> Vec<Candid
         .map(|(id, value)| Candidate {
             token: TokenInfo {
                 id,
-                text: tokenizer.piece(id).unwrap_or_else(|| format!("<{id}>")),
+                text: tokenizer.piece(id),
             },
             prob: (value - max).exp() / mass,
         })
@@ -718,6 +741,7 @@ impl Sampler {
         } else {
             0.0
         };
+        // `generate` refuses anything outside (0, 1]; this keeps the sampler sane when it is built directly.
         let top_p = if sampling.top_p.is_finite() && sampling.top_p > 0.0 {
             sampling.top_p.min(1.0)
         } else {
@@ -726,8 +750,10 @@ impl Sampler {
         Self {
             temperature,
             top_p,
+            // A caller who gives no seed gets a fresh draw from the OS, so "sample it again" really samples
+            // again; a caller who gives one gets the same sequence every time.
             rng: (temperature > 0.0)
-                .then(|| StdRng::seed_from_u64(sampling.seed.unwrap_or(0x5EED_1234))),
+                .then(|| StdRng::seed_from_u64(sampling.seed.unwrap_or_else(rand::random))),
         }
     }
 
@@ -796,7 +822,11 @@ fn validate(intervention: &Intervention, config: &ModelConfig) -> Result<()> {
         }
         Ok(())
     };
-    let check_passes = |filter: &PassFilter| -> Result<()> {
+    let loop_config = &text.loop_config;
+    let core = loop_config.core_start..loop_config.core_end;
+    // A filter must select at least one visit of its layer: inside the core that means a pass it runs, and
+    // outside the core the only pass a visit has is 0.
+    let check_passes = |filter: &PassFilter, layer: u16| -> Result<()> {
         if let PassFilter::Only(list) = filter {
             if list.is_empty() {
                 return Err(EngineError::Invalid(
@@ -806,6 +836,11 @@ fn validate(intervention: &Intervention, config: &ModelConfig) -> Result<()> {
             if let Some(pass) = list.iter().find(|pass| **pass >= passes) {
                 return Err(EngineError::Invalid(format!(
                     "pass {pass} is out of range, the core runs {passes} passes"
+                )));
+            }
+            if !core.contains(&(layer as usize)) && !list.contains(&0) {
+                return Err(EngineError::Invalid(format!(
+                    "layer {layer} runs only in pass 0, so a filter of passes {list:?} selects no visit"
                 )));
             }
         }
@@ -826,7 +861,7 @@ fn validate(intervention: &Intervention, config: &ModelConfig) -> Result<()> {
             passes,
         } => {
             check_layer(*layer)?;
-            check_passes(passes)?;
+            check_passes(passes, *layer)?;
             if *expert >= experts {
                 return Err(EngineError::Invalid(format!(
                     "expert {expert} is out of range, layer {layer} has {experts} experts"
@@ -841,7 +876,7 @@ fn validate(intervention: &Intervention, config: &ModelConfig) -> Result<()> {
             ..
         } => {
             check_layer(*layer)?;
-            check_passes(passes)?;
+            check_passes(passes, *layer)?;
             check_finite(*factor, "a scale factor")?;
             if *dim >= width {
                 return Err(EngineError::Invalid(format!(
@@ -856,7 +891,7 @@ fn validate(intervention: &Intervention, config: &ModelConfig) -> Result<()> {
             passes,
         } => {
             check_layer(*layer)?;
-            check_passes(passes)?;
+            check_passes(passes, *layer)?;
             check_finite(*factor, "a scale factor")?;
             if *site == Site::ResidPre {
                 return Err(EngineError::Invalid(
@@ -872,7 +907,7 @@ fn validate(intervention: &Intervention, config: &ModelConfig) -> Result<()> {
             ..
         } => {
             check_layer(*layer)?;
-            check_passes(passes)?;
+            check_passes(passes, *layer)?;
             check_finite(*scale, "a steering scale")?;
             match direction {
                 tl_api::SteerDirection::Token(id) => {
@@ -907,4 +942,102 @@ fn validate(intervention: &Intervention, config: &ModelConfig) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inkling::layer::VisitRecord;
+    use crate::inkling::model::ForwardOutput;
+
+    /// A forward output with `visits` visits of `rows` positions of width `width`, whose residuals carry the
+    /// absolute position so the stored window can be checked.
+    fn output(visits: usize, rows: usize, width: usize, first_position: usize) -> ForwardOutput {
+        let records = (0..visits)
+            .map(|_| VisitRecord {
+                resid_norm: vec![0.0; rows],
+                attn_norm: vec![0.0; rows],
+                mlp_norm: vec![0.0; rows],
+                resid_pre: (0..rows)
+                    .flat_map(|row| {
+                        let value = (first_position + row) as f32;
+                        std::iter::repeat_n(value, width)
+                    })
+                    .collect(),
+                attn_out: vec![1.0; rows * width],
+                mlp_out: vec![2.0; rows * width],
+                experts: vec![Vec::new(); rows],
+                intervened: vec![false; rows],
+                closed_blocks: 0,
+                sublayers: None,
+            })
+            .collect();
+        ForwardOutput {
+            hidden: Vec::new(),
+            logits: Vec::new(),
+            visits: records,
+        }
+    }
+
+    #[test]
+    fn site_storage_keeps_the_first_positions() {
+        let mut storage = SiteStorage::new(2, 4, MAX_STORED_POSITIONS as usize);
+        // Two pushes that together run past the 4096-position cap: the first 4096 positions are kept and
+        // the rest are dropped, rather than the whole request being discarded.
+        storage.push(&output(2, 3000, 4, 0), 0).unwrap();
+        storage.push(&output(2, 2000, 4, 3000), 3000).unwrap();
+        // A push past a full storage is still in order and must be accepted (it keeps nothing).
+        storage.push(&output(2, 1, 4, 5000), 5000).unwrap();
+        let last = storage.finish().expect("the first positions are kept");
+        assert_eq!(last.positions, MAX_STORED_POSITIONS);
+        assert_eq!(last.sites[0][0].len(), MAX_STORED_POSITIONS as usize * 4);
+        // The last kept position is 4095, so a read at 4095 is inside the window and 4096 is not.
+        let tail = &last.sites[0][0][(MAX_STORED_POSITIONS as usize - 1) * 4..];
+        // The marker is the absolute position, stored as f16 (so 4095 rounds to the nearest f16).
+        assert_eq!(tail[0], half::f16::from_f32(4095.0).to_bits());
+        // A request that never produced a token keeps nothing, and `read_activation` says so.
+        let empty = SiteStorage::new(2, 4, MAX_STORED_POSITIONS as usize).finish();
+        assert!(empty.is_none());
+    }
+
+    #[test]
+    fn site_storage_accepts_a_long_request_past_its_cap() {
+        // A tiny cap driven the way generation drives it: one row at a time, far past the cap.
+        let mut storage = SiteStorage::new(2, 4, 8);
+        for position in 0..64 {
+            storage
+                .push(&output(2, 1, 4, position), position)
+                .unwrap_or_else(|error| panic!("push at {position} failed: {error}"));
+        }
+        let last = storage.finish().expect("the first positions are kept");
+        assert_eq!(last.positions, 8);
+        assert_eq!(last.sites[0][0].len(), 8 * 4);
+        // Out-of-order input is still refused.
+        let mut storage = SiteStorage::new(2, 4, 8);
+        storage.push(&output(2, 1, 4, 0), 0).unwrap();
+        assert!(storage.push(&output(2, 1, 4, 0), 2).is_err());
+    }
+
+    #[test]
+    fn sampling_without_a_seed_draws_a_fresh_stream() {
+        // Compare long runs, not one draw: two independent streams agreeing on 32 consecutive draws is a
+        // 64^-32 event, while a single draw agrees about once in 64.
+        let sampler = |seed: Option<u64>| {
+            Sampler::new(&Sampling {
+                temperature: 1.0,
+                top_p: 1.0,
+                seed,
+            })
+        };
+        let logits: Vec<f32> = (0..64).map(|index| index as f32 * 0.01).collect();
+        let draw =
+            |sampler: &mut Sampler| (0..32).map(|_| sampler.pick(&logits)).collect::<Vec<_>>();
+        let mut a = sampler(None);
+        let mut b = sampler(None);
+        assert_ne!(draw(&mut a), draw(&mut b), "two unseeded streams agreed");
+        // A seed reproduces the whole stream.
+        let mut c = sampler(Some(11));
+        let mut d = sampler(Some(11));
+        assert_eq!(draw(&mut c), draw(&mut d));
+    }
 }

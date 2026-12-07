@@ -722,3 +722,93 @@ mod roundtrip_tests {
         );
     }
 }
+
+/// Decode one matrix row (`cols` values) of a quantised expert matrix into `bf16` bit patterns.
+///
+/// `codes` and `scales` are that row's stored bytes: packed `e2m1` pairs and one `e4m3` block scale per
+/// 16 columns for `NVFP4`, one `e4m3` value per element and one ue8m0 exponent per 32 columns for `MXFP8`.
+/// The outer scale is not applied here; it multiplies the product afterwards. `dst` must hold `cols`
+/// values.
+pub fn decode_row_bf16(
+    format: ExpertFormat,
+    codes: &[u8],
+    scales: &[u8],
+    cols: usize,
+    dst: &mut [u16],
+) {
+    debug_assert!(dst.len() >= cols);
+    match format {
+        ExpertFormat::NvFp4 => {
+            for block in 0..cols.div_ceil(16) {
+                let scale = f8_e4m3_to_f32(scales[block]);
+                let code = &codes[block * 8..block * 8 + 8];
+                let start = block * 16;
+                for (i, byte) in code.iter().enumerate() {
+                    if start + 2 * i + 1 >= cols {
+                        break;
+                    }
+                    dst[start + 2 * i] =
+                        half::bf16::from_f32(e2m1_to_f32(byte & 0x0f) * scale).to_bits();
+                    dst[start + 2 * i + 1] =
+                        half::bf16::from_f32(e2m1_to_f32(byte >> 4) * scale).to_bits();
+                }
+            }
+        }
+        ExpertFormat::MxFp8 => {
+            for (group, exponent) in scales.iter().take(cols.div_ceil(32)).enumerate() {
+                let scale = ue8m0_to_f32(*exponent);
+                for i in 0..32 {
+                    let index = group * 32 + i;
+                    if index >= cols {
+                        break;
+                    }
+                    dst[index] =
+                        half::bf16::from_f32(f8_e4m3_to_f32(codes[index]) * scale).to_bits();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[test]
+    fn decoding_a_row_matches_decoding_the_matrix() {
+        // A 3 x 32 NVFP4 matrix, decoded as a matrix and row by row.
+        let rows = 3;
+        let cols = 32;
+        let codes: Vec<u8> = (0..rows * cols / 2).map(|i| (i * 7 + 3) as u8).collect();
+        let scales: Vec<u8> = (0..rows * cols / 16)
+            .map(|i| (0x30 + (i % 8)) as u8)
+            .collect();
+        let matrix = decode_nvfp4_bf16(&codes, &scales, rows, cols).unwrap();
+        for row in 0..rows {
+            let mut decoded = vec![0u16; cols];
+            decode_row_bf16(
+                ExpertFormat::NvFp4,
+                &codes[row * cols / 2..(row + 1) * cols / 2],
+                &scales[row * cols / 16..(row + 1) * cols / 16],
+                cols,
+                &mut decoded,
+            );
+            assert_eq!(decoded, matrix[row * cols..(row + 1) * cols].to_vec());
+        }
+        // And the same for MXFP8.
+        let values: Vec<u8> = (0..rows * cols).map(|i| (i * 13 + 1) as u8).collect();
+        let exponents: Vec<u8> = (0..rows * cols / 32).map(|i| (120 + i) as u8).collect();
+        let matrix = decode_mxfp8_bf16(&values, &exponents, rows, cols).unwrap();
+        for row in 0..rows {
+            let mut decoded = vec![0u16; cols];
+            decode_row_bf16(
+                ExpertFormat::MxFp8,
+                &values[row * cols..(row + 1) * cols],
+                &exponents[row * cols / 32..(row + 1) * cols / 32],
+                cols,
+                &mut decoded,
+            );
+            assert_eq!(decoded, matrix[row * cols..(row + 1) * cols].to_vec());
+        }
+    }
+}

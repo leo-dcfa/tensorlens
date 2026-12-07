@@ -7,16 +7,40 @@ use anyhow::{bail, Context, Result};
 use tl_api::{TensorInfo, TensorStats};
 
 use crate::inkling::config::ModelConfig;
-use crate::quant::{bf16_to_f32, decode_mxfp8, decode_nvfp4, f8_e4m3_to_f32, Format};
+use crate::quant::{
+    bf16_to_f32, decode_mxfp8, decode_nvfp4, f8_e4m3_to_f32, ue8m0_to_f32, ExpertFormat, Format,
+};
 use crate::weights::Checkpoint;
 
 /// The logical storage format of a tensor, for display: the checkpoint's own format, except that expert
-/// weight tensors are named after the quantisation they hold.
-pub fn tensor_format(config: &ModelConfig, name: &str) -> Option<&'static str> {
+/// weight tensors are named after the quantisation they hold, `fp8` names an `e4m3` value, and the MXFP8
+/// layers' block scales are biased exponents (`u8-exp`) rather than bytes.
+pub fn tensor_format(config: &ModelConfig, name: &str, format: Format) -> &'static str {
     if let Some(layer) = expert_layer_of(name) {
-        return config.expert_formats.get(layer).map(|format| format.name());
+        if let Some(expert) = config.expert_formats.get(layer) {
+            return expert.name();
+        }
     }
-    None
+    if name.ends_with("_weight_scale") {
+        if let Some(layer) = scale_layer_of(name) {
+            if config.expert_formats.get(layer) == Some(&ExpertFormat::MxFp8) {
+                return "u8-exp";
+            }
+        }
+    }
+    match format {
+        Format::F8E4M3 => "fp8",
+        Format::Bf16 => "bf16",
+        Format::F32 => "f32",
+        Format::U8 => "u8",
+    }
+}
+
+/// The layer a block-scale tensor belongs to, if it is one.
+fn scale_layer_of(name: &str) -> Option<usize> {
+    // `...experts.w13_weight_scale` -> `...experts.w13_weight`, which is an expert tensor's name.
+    let stem = name.strip_suffix("_scale")?;
+    expert_layer_of(stem)
 }
 
 /// The layer an expert tensor belongs to, if it is one.
@@ -42,10 +66,7 @@ pub fn tensors(checkpoint: &Checkpoint, config: &ModelConfig) -> Vec<TensorInfo>
         .into_iter()
         .filter_map(|name| {
             let meta = checkpoint.meta(name)?;
-            let format = match tensor_format(config, name) {
-                Some(expert) => expert.to_string(),
-                None => meta.format.name().to_ascii_lowercase(),
-            };
+            let format = tensor_format(config, name, meta.format).to_string();
             Some(TensorInfo {
                 name: name.to_string(),
                 shape: meta.shape.iter().map(|dim| *dim as u64).collect(),
@@ -175,6 +196,24 @@ pub fn tensor_stats(
             .ok_or_else(|| anyhow::anyhow!("layer {layer} is outside the model"))?;
         return expert_stats(checkpoint, name, format, &meta.shape);
     }
+    // The MXFP8 layers' block scales are ue8m0 exponents, not bytes: report the values they stand for.
+    if name.ends_with("_weight_scale") {
+        if let Some(layer) = scale_layer_of(name) {
+            if config.expert_formats.get(layer) == Some(&ExpertFormat::MxFp8) {
+                let bytes = checkpoint.bytes(name)?;
+                let mut accumulator = Accumulator::new();
+                for chunk in bytes.chunks(1 << 20) {
+                    accumulator.absorb(
+                        &chunk
+                            .iter()
+                            .map(|byte| ue8m0_to_f32(*byte))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                return Ok(accumulator.finish());
+            }
+        }
+    }
     dense_stats(checkpoint, name, meta.format, meta.elements())
 }
 
@@ -207,7 +246,7 @@ fn expert_stats(
         let code = &codes[expert * code_stride..(expert + 1) * code_stride];
         let scale = &scales[expert * scale_stride..(expert + 1) * scale_stride];
         let values = match format {
-            crate::quant::ExpertFormat::NvFp4 => {
+            ExpertFormat::NvFp4 => {
                 let outer = match checkpoint.contains(&format!("{name}_amax")) {
                     true => {
                         let amax = checkpoint.decode(&format!("{name}_amax"))?;
@@ -229,6 +268,19 @@ fn expert_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_tensors_are_recognised() {
+        assert_eq!(
+            scale_layer_of("model.llm.layers.20.mlp.experts.w13_weight_scale"),
+            Some(20)
+        );
+        assert_eq!(
+            scale_layer_of("model.llm.layers.0.mlp.experts.w2_weight_scale"),
+            Some(0)
+        );
+        assert_eq!(scale_layer_of("model.llm.embed_norm.weight"), None);
+    }
 
     #[test]
     fn expert_tensors_are_recognised() {

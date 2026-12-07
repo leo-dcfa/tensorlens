@@ -8,10 +8,39 @@ use rayon::prelude::*;
 
 /// Which implementation of the `matmul` kernel slot is active.
 ///
-/// `0` is the default blocked product (`matrixmultiply` for wide panels, a row-read matvec for narrow
-/// ones), `1` is the plain triple-loop reference used to check it. Both write the same sums in the same
-/// order, so switching the slot changes speed, not values.
+/// `0` is the default: `matrixmultiply` for wide panels, a four-accumulator row reader for one row, and a
+/// `bf16` copy of the weights where the tensor was stored in `bf16`. `1` is the plain triple-loop
+/// reference. The three reduce in different orders, so switching the slot changes the last bits of a
+/// product (speed and values differ slightly); the oracle's margins absorb it, and a short greedy
+/// continuation keeps its tokens.
 static MATMUL_IMPL: AtomicU8 = AtomicU8::new(0);
+
+/// Which implementation of the `expert_matmul` kernel slot is active: the expert and head products, whose
+/// weights are held as `bf16` bit patterns. `0` is the narrow row reader (or the blocked product for wide
+/// panels), `1` the plain triple loop over the widened values.
+static EXPERT_MATMUL_IMPL: AtomicU8 = AtomicU8::new(0);
+
+/// The names of the available `expert_matmul` kernel implementations, in registry order.
+pub const EXPERT_MATMUL_IMPLEMENTATIONS: [&str; 2] = ["blocked", "reference"];
+
+/// The name of the active `expert_matmul` implementation.
+pub fn expert_matmul_implementation() -> &'static str {
+    EXPERT_MATMUL_IMPLEMENTATIONS[usize::from(EXPERT_MATMUL_IMPL.load(Ordering::Relaxed).min(1))]
+}
+
+/// Select the `expert_matmul` implementation by name. Returns false for an unknown name.
+pub fn set_expert_matmul_implementation(name: &str) -> bool {
+    match EXPERT_MATMUL_IMPLEMENTATIONS
+        .iter()
+        .position(|known| *known == name)
+    {
+        Some(index) => {
+            EXPERT_MATMUL_IMPL.store(index as u8, Ordering::Relaxed);
+            true
+        }
+        None => false,
+    }
+}
 
 /// The names of the available `matmul` kernel implementations, in registry order.
 pub const MATMUL_IMPLEMENTATIONS: [&str; 2] = ["blocked", "reference"];
@@ -115,9 +144,13 @@ impl Mat {
 
     /// `x * w^T`: `x` is `rows x cols` row major.
     ///
-    /// One row uses the stored `bf16` copy when there is one (half the bytes for the same values);
-    /// anything wider uses the `f32` copy and the blocked product.
+    /// The product goes through the `matmul` kernel slot: the default uses the stored `bf16` copy for a
+    /// single row (half the bytes, the same values) and the blocked product otherwise; the `reference`
+    /// implementation always reads the `f32` copy.
     pub fn matmul_nt(&self, x: &[f32], rows: usize) -> Vec<f32> {
+        if MATMUL_IMPL.load(Ordering::Relaxed) == 1 {
+            return matmul_nt_reference(x, rows, self.cols, &self.data, self.rows);
+        }
         match (&self.bf16, rows) {
             (Some(bits), 1) => matmul_nt_bf16(x, 1, self.cols, bits, self.rows),
             _ => matmul_nt_slice(x, rows, self.cols, &self.data, self.rows),
@@ -255,6 +288,86 @@ fn matmul_nt_reference(
     c
 }
 
+/// One dot product against `bf16` weights, summed in ascending order (the reference path).
+#[inline]
+fn dot_bf16_plain(a: &[f32], b: &[u16]) -> f32 {
+    let mut sum = 0.0f32;
+    for (x, bits) in a.iter().zip(b) {
+        sum += x * f32::from_bits(u32::from(*bits) << 16);
+    }
+    sum
+}
+
+/// `x * w^T` where every weight row is produced on demand by `expand(row, buffer)`.
+///
+/// This is the fused expert product: the stored (packed) weights are decoded one row at a time into a
+/// per-thread `bf16` buffer and immediately consumed, so no decoded matrix is ever held and the bytes read
+/// are the stored 4- or 8-bit values. The values are identical to `matmul_nt_bf16` on the same matrix,
+/// because the expansion is `bf16`-exact and the dot has the same order.
+pub fn matmul_nt_expanded<F>(
+    x: &[f32],
+    rows: usize,
+    inner: usize,
+    out: usize,
+    expand: F,
+) -> Vec<f32>
+where
+    F: Fn(usize, &mut [u16]) + Sync,
+{
+    if rows == 0 || out == 0 || inner == 0 {
+        return vec![0.0f32; rows * out];
+    }
+    assert!(
+        x.len() >= rows * inner,
+        "matmul_nt_expanded: x is too small"
+    );
+    let reference = EXPERT_MATMUL_IMPL.load(Ordering::Relaxed) == 1;
+    if rows == 1 {
+        let mut c = vec![0.0f32; out];
+        c.par_chunks_mut(1)
+            .enumerate()
+            .map_init(
+                || vec![0u16; inner],
+                |buffer, (row, cell)| {
+                    expand(row, buffer);
+                    cell[0] = if reference {
+                        dot_bf16_plain(&x[..inner], buffer)
+                    } else {
+                        dot_bf16(&x[..inner], buffer)
+                    };
+                },
+            )
+            .collect::<Vec<()>>();
+        return c;
+    }
+    let mut scratch = vec![0.0f32; out * rows];
+    scratch
+        .par_chunks_mut(rows)
+        .enumerate()
+        .map_init(
+            || vec![0u16; inner],
+            |buffer, (row, cells)| {
+                expand(row, buffer);
+                for (r, cell) in cells.iter_mut().enumerate() {
+                    let input = &x[r * inner..(r + 1) * inner];
+                    *cell = if reference {
+                        dot_bf16_plain(input, buffer)
+                    } else {
+                        dot_bf16(input, buffer)
+                    };
+                }
+            },
+        )
+        .collect::<Vec<()>>();
+    let mut c = vec![0.0f32; rows * out];
+    for o in 0..out {
+        for r in 0..rows {
+            c[r * out + o] = scratch[o * rows + r];
+        }
+    }
+    c
+}
+
 /// One dot product against `bf16` weights held as raw bit patterns, four accumulators deep.
 #[inline]
 fn dot_bf16(a: &[f32], b: &[u16]) -> f32 {
@@ -286,6 +399,22 @@ pub fn matmul_nt_bf16(x: &[f32], rows: usize, inner: usize, w: &[u16], out: usiz
         x.len() >= rows * inner && w.len() >= out * inner,
         "matmul_nt_bf16: operands are too small"
     );
+    if EXPERT_MATMUL_IMPL.load(Ordering::Relaxed) == 1 {
+        // The plain triple loop over the widened values, for checking the fast paths.
+        let mut c = vec![0.0f32; rows * out];
+        for r in 0..rows {
+            let input = &x[r * inner..(r + 1) * inner];
+            for o in 0..out {
+                let weight = &w[o * inner..(o + 1) * inner];
+                let mut sum = 0.0f32;
+                for i in 0..inner {
+                    sum += input[i] * f32::from_bits(u32::from(weight[i]) << 16);
+                }
+                c[r * out + o] = sum;
+            }
+        }
+        return c;
+    }
     if rows == 1 {
         let mut c = vec![0.0f32; out];
         c.par_chunks_mut(1).enumerate().for_each(|(o, cell)| {

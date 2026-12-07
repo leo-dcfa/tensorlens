@@ -112,7 +112,7 @@ pub(crate) struct RootConfig {
 }
 
 #[derive(Debug, Deserialize)]
-struct QuantConfig {
+pub(crate) struct QuantConfig {
     model: QuantGroups,
 }
 
@@ -125,6 +125,43 @@ struct QuantGroups {
 struct QuantGroup {
     compute_dtype: String,
     tensors: Vec<String>,
+}
+
+/// Which expert format each layer stores, read from `hf_quant_config.json`'s parameter groups.
+///
+/// A layer no group names is an error: the model cannot be loaded without knowing how its experts are
+/// stored.
+pub(crate) fn expert_formats(quant: &QuantConfig, layers: usize) -> Result<Vec<ExpertFormat>> {
+    let mut formats = vec![ExpertFormat::NvFp4; layers];
+    let mut seen = vec![false; layers];
+    for group in &quant.model.parameter_groups {
+        let Some(format) = ExpertFormat::parse(&group.compute_dtype) else {
+            continue;
+        };
+        for name in &group.tensors {
+            // `model.llm.layers.<n>.mlp.experts.w13_weight`
+            let parts: Vec<&str> = name.split('.').collect();
+            if parts.len() != 7 || parts[0] != "model" || parts[1] != "llm" || parts[2] != "layers"
+            {
+                continue;
+            }
+            if parts[4] != "mlp" || parts[5] != "experts" || parts[6] != "w13_weight" {
+                continue;
+            }
+            let layer: usize = parts[3]
+                .parse()
+                .with_context(|| format!("layer index in {name}"))?;
+            if layer >= layers {
+                bail!("quantisation config names layer {layer}, which does not exist");
+            }
+            formats[layer] = format;
+            seen[layer] = true;
+        }
+    }
+    if let Some(layer) = seen.iter().position(|value| !*value) {
+        bail!("hf_quant_config.json does not say how layer {layer}'s experts are stored");
+    }
+    Ok(formats)
 }
 
 impl ModelConfig {
@@ -149,38 +186,7 @@ impl ModelConfig {
             .with_context(|| format!("reading {}", quant_path.display()))?;
         let quant: QuantConfig = serde_json::from_str(&quant_raw)
             .with_context(|| format!("parsing {}", quant_path.display()))?;
-        let mut expert_formats = vec![ExpertFormat::NvFp4; text.num_hidden_layers];
-        let mut seen = vec![false; text.num_hidden_layers];
-        for group in quant.model.parameter_groups {
-            let Some(format) = ExpertFormat::parse(&group.compute_dtype) else {
-                continue;
-            };
-            for name in group.tensors {
-                // `model.llm.layers.<n>.mlp.experts.w13_weight`
-                let parts: Vec<&str> = name.split('.').collect();
-                if parts.len() != 7
-                    || parts[0] != "model"
-                    || parts[1] != "llm"
-                    || parts[2] != "layers"
-                {
-                    continue;
-                }
-                if parts[4] != "mlp" || parts[5] != "experts" || parts[6] != "w13_weight" {
-                    continue;
-                }
-                let layer: usize = parts[3]
-                    .parse()
-                    .with_context(|| format!("layer index in {name}"))?;
-                if layer >= expert_formats.len() {
-                    bail!("quantisation config names layer {layer}, which does not exist");
-                }
-                expert_formats[layer] = format;
-                seen[layer] = true;
-            }
-        }
-        if let Some(layer) = seen.iter().position(|s| !s) {
-            bail!("hf_quant_config.json does not say how layer {layer}'s experts are stored");
-        }
+        let expert_formats = expert_formats(&quant, text.num_hidden_layers)?;
         Ok(Self {
             text,
             expert_formats,
@@ -373,28 +379,36 @@ mod tests {
 
     #[test]
     fn the_expert_format_of_every_layer_is_read_from_the_quant_config() {
-        // A quantisation config naming both formats; layers not named are an error.
+        // A quantisation config naming both formats, plus a layer the config does not mention.
         let quant = r#"{"quant_method":"inkling2","model":{"parameter_groups":[
-            {"compute_dtype":"nvfp4","tensors":["model.llm.layers.0.mlp.experts.w13_weight"]},
-            {"compute_dtype":"mxfp8","tensors":["model.llm.layers.1.mlp.experts.w13_weight"]}
+            {"compute_dtype":"nvfp4","tensors":["model.llm.layers.0.mlp.experts.w13_weight","model.llm.layers.1.mlp.experts.w13_weight"]},
+            {"compute_dtype":"mxfp8","tensors":["model.llm.layers.2.mlp.experts.w13_weight"]},
+            {"compute_dtype":"bfloat16","tensors":["model.llm.unembed.weight"]}
         ]}}"#;
         let parsed: QuantConfig = serde_json::from_str(quant).expect("parses");
-        let mut formats = vec![ExpertFormat::NvFp4; 2];
-        let mut seen = [false; 2];
-        for group in parsed.model.parameter_groups {
-            let Some(format) = ExpertFormat::parse(&group.compute_dtype) else {
-                continue;
-            };
-            for name in group.tensors {
-                let parts: Vec<&str> = name.split('.').collect();
-                if parts.len() == 7 && parts[6] == "w13_weight" {
-                    let layer: usize = parts[3].parse().unwrap();
-                    formats[layer] = format;
-                    seen[layer] = true;
-                }
-            }
-        }
-        assert_eq!(formats, vec![ExpertFormat::NvFp4, ExpertFormat::MxFp8]);
-        assert!(seen.iter().all(|value| *value));
+        let formats = expert_formats(&parsed, 3).expect("three layers are named");
+        assert_eq!(
+            formats,
+            vec![
+                ExpertFormat::NvFp4,
+                ExpertFormat::NvFp4,
+                ExpertFormat::MxFp8
+            ]
+        );
+        // A layer no group names is refused, and so is a layer the model does not have.
+        let error = expert_formats(&parsed, 4).expect_err("layer 3 is unnamed");
+        assert!(format!("{error}").contains("layer 3"), "{error}");
+        let error = expert_formats(&parsed, 2).expect_err("layer 2 is outside the model");
+        assert!(format!("{error}").contains("layer 2"), "{error}");
+        // A tensor name that is not an expert tensor is ignored rather than misread.
+        let other = r#"{"model":{"parameter_groups":[
+            {"compute_dtype":"nvfp4","tensors":["model.llm.layers.0.mlp.experts.w13_weight","model.visual.proj"]},
+            {"compute_dtype":"mxfp8","tensors":["model.llm.layers.1.mlp.experts.w13_weight"]}
+        ]}}"#;
+        let parsed: QuantConfig = serde_json::from_str(other).expect("parses");
+        assert_eq!(
+            expert_formats(&parsed, 2).expect("two layers"),
+            vec![ExpertFormat::NvFp4, ExpertFormat::MxFp8]
+        );
     }
 }

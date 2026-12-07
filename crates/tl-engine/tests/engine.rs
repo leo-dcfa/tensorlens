@@ -42,6 +42,7 @@ fn engine() -> (Option<&'static InklingEngine>, MutexGuard<'static, ()>) {
                 EngineOptions {
                     expert_cache_gib: Some(24.0),
                     threads: None,
+                    stored_positions: None,
                 },
             )
             .expect("the engine loads")
@@ -79,6 +80,26 @@ fn run(
         })
         .expect("the request runs");
     (summary, events)
+}
+
+/// Every generated position's per-visit residual norms, as bits (for exact comparison).
+fn traces(events: &[LensEvent]) -> Vec<Vec<(f32, f32, f32)>> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            LensEvent::Token {
+                phase: tl_api::TokenPhase::Generated,
+                visits,
+                ..
+            } => Some(
+                visits
+                    .iter()
+                    .map(|trace| (trace.resid_norm, trace.attn_norm, trace.mlp_norm))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
 }
 
 fn tokens_of(events: &[LensEvent]) -> Vec<u32> {
@@ -158,6 +179,17 @@ fn tokenizer_and_chat_template() {
     let tokens = engine.tokenize("The capital of France is").unwrap();
     assert_eq!(tokens.len(), 5);
     assert!(tokens.iter().all(|token| !token.text.is_empty()));
+    // One token is decoded on its own, not the byte-level piece the vocabulary stores.
+    assert_eq!(tokens[0].text, "The");
+    assert_eq!(tokens[1].text, " capital");
+    assert!(
+        !tokens
+            .iter()
+            .any(|token| token.text.contains('Ġ') || token.text.contains('Ċ')),
+        "a token still reports its byte-level piece: {tokens:?}"
+    );
+    let newline = engine.tokenize("\n\nA").unwrap();
+    assert_eq!(newline[0].text, "\n\n");
     let ids: Vec<u32> = tokens.iter().map(|token| token.id).collect();
     assert_eq!(engine.detokenize(&ids).unwrap(), "The capital of France is");
 
@@ -458,6 +490,258 @@ fn steering_towards_a_token_makes_it_the_next_choice() {
 }
 
 #[test]
+fn boundary_attn_out_is_the_new_partial_stream() {
+    let (engine, _guard) = engine();
+    let Some(engine) = engine else {
+        eprintln!("SKIPPED: no checkpoint");
+        return;
+    };
+    engine.clear_interventions();
+    let prompt: Vec<u32> = engine
+        .tokenize("The capital of France is")
+        .unwrap()
+        .iter()
+        .map(|token| token.id)
+        .collect();
+    let request = request(&prompt, 2, Vec::new());
+    let (baseline, _events) = run(engine, &request);
+    let baseline_resid = engine.read_activation(7, Site::ResidPre, 4).unwrap();
+
+    // The model level, where the closed-block count is visible: visit 6 is the first core layer, a boundary
+    // visit, and it must close exactly one block (so the expert read sees two).
+    let schedule = engine.model().schedule();
+    let plain: Vec<Option<tl_engine::inkling::interventions::VisitIntervention>> =
+        vec![None; schedule.len()];
+    let forward =
+        |interventions: &[Option<tl_engine::inkling::interventions::VisitIntervention>]| {
+            let mut state = engine.model().new_state();
+            let plan = tl_engine::inkling::model::ForwardPlan {
+                schedule: &schedule,
+                interventions,
+                record: true,
+                record_sublayers: false,
+            };
+            engine
+                .model()
+                .forward(&prompt, &mut state, &plan)
+                .expect("the forward runs")
+        };
+    let before = forward(&plain);
+    assert_eq!(before.visits[6].closed_blocks, 2, "layer 6 closed a block");
+    assert_eq!(before.visits[7].closed_blocks, 2);
+    assert_eq!(
+        before.visits[0].closed_blocks, 1,
+        "layer 0 closes the first block"
+    );
+    assert_eq!(
+        before.visits[5].closed_blocks, 1,
+        "layers 1..5 close nothing"
+    );
+
+    let mut scaled = plain.clone();
+    scaled[6] = Some(tl_engine::inkling::interventions::VisitIntervention {
+        attn: vec![tl_engine::inkling::interventions::SiteOp::Scale(0.0)],
+        touched: true,
+        ..Default::default()
+    });
+    let after = forward(&scaled);
+    assert_eq!(
+        after.visits[6].closed_blocks, 2,
+        "the block list length changed with an AttnOut intervention"
+    );
+    assert!(
+        after.visits[6].attn_out.iter().all(|value| *value == 0.0),
+        "the boundary partial is not empty"
+    );
+    // The partial the experts read is empty, so the expert output is the whole of the next visit's stream.
+    assert_eq!(
+        after.visits[7].resid_pre, after.visits[6].mlp_out,
+        "the next visit's stream is not the expert output"
+    );
+    assert!(
+        after.visits[6].mlp_out.iter().any(|value| *value != 0.0),
+        "the experts should still contribute to an empty partial"
+    );
+    assert!(after.visits[6].intervened.iter().all(|flag| *flag));
+
+    // And through the engine: the partial really is empty, so the next visit's stream is the expert output.
+    engine
+        .add_intervention(Intervention::ScaleSublayer {
+            layer: 6,
+            site: Site::AttnOut,
+            factor: 0.0,
+            passes: PassFilter::Only(vec![0]),
+        })
+        .unwrap();
+    let (_summary, events) = run(engine, &request);
+    let attn_out = engine.read_activation(6, Site::AttnOut, 4).unwrap();
+    assert!(
+        attn_out.iter().all(|value| *value == 0.0),
+        "the boundary partial is not empty"
+    );
+    let mlp_out = engine.read_activation(6, Site::MlpOut, 4).unwrap();
+    let next_resid = engine.read_activation(7, Site::ResidPre, 4).unwrap();
+    assert_eq!(mlp_out, next_resid, "partial was not empty at the boundary");
+    assert_ne!(next_resid, baseline_resid, "factor 0 changed nothing");
+    let mut checked = 0;
+    for event in &events {
+        if let LensEvent::Token { visits, .. } = event {
+            assert_eq!(visits.len(), 48, "the schedule changed");
+            assert_eq!(visits[6].attn_norm, 0.0);
+            assert!(visits[6].intervened);
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+    engine.clear_interventions();
+    let (restored, _events) = run(engine, &request);
+    assert_eq!(restored.generated, baseline.generated);
+}
+
+#[test]
+fn a_request_longer_than_the_stored_window_still_completes() {
+    let (shared, _guard) = engine();
+    if shared.is_none() {
+        eprintln!("SKIPPED: no checkpoint");
+        return;
+    }
+    // A second engine with an eight-position window: a request of 17 positions runs past it.
+    let tiny = InklingEngine::load(
+        model_dir().expect("the checkpoint"),
+        EngineOptions {
+            expert_cache_gib: Some(2.0),
+            threads: None,
+            stored_positions: Some(8),
+        },
+    )
+    .expect("the engine loads");
+    let prompt: Vec<u32> = tiny
+        .tokenize("The capital of France is")
+        .unwrap()
+        .iter()
+        .map(|token| token.id)
+        .collect();
+    let request = request(&prompt, 12, Vec::new());
+    let (summary, events) = run(&tiny, &request);
+    assert_eq!(summary.generated.len(), 12, "the request did not finish");
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, LensEvent::RequestEnd { .. })));
+    // The first eight positions are readable; the rest are `Invalid`.
+    assert!(tiny.read_activation(0, Site::ResidPre, 7).is_ok());
+    assert!(tiny.read_activation(0, Site::ResidPre, 8).is_err());
+    assert!(tiny.read_activation(0, Site::ResidPre, 16).is_err());
+}
+
+#[test]
+fn token_steering_is_the_unit_direction() {
+    let (engine, _guard) = engine();
+    let Some(engine) = engine else {
+        eprintln!("SKIPPED: no checkpoint");
+        return;
+    };
+    engine.clear_interventions();
+    let prompt: Vec<u32> = engine
+        .tokenize("The capital of France is")
+        .unwrap()
+        .iter()
+        .map(|token| token.id)
+        .collect();
+    let london = engine.tokenize(" London").unwrap();
+    assert_eq!(london.len(), 1);
+    let id = london[0].id;
+    let row = engine.model().unembedding_row(id).unwrap();
+    let norm = row.iter().map(|value| value * value).sum::<f32>().sqrt();
+    let unit: Vec<f32> = row.iter().map(|value| value / norm).collect();
+    let scale = 25.0f32;
+
+    let request = request(&prompt, 1, Vec::new());
+    engine
+        .add_intervention(Intervention::Steer {
+            layer: 23,
+            site: Site::ResidPre,
+            direction: SteerDirection::Token(id),
+            scale,
+            passes: PassFilter::All,
+        })
+        .unwrap();
+    run(engine, &request);
+    let by_token = engine.read_activation(23, Site::ResidPre, 4).unwrap();
+    engine.clear_interventions();
+
+    engine
+        .add_intervention(Intervention::Steer {
+            layer: 23,
+            site: Site::ResidPre,
+            direction: SteerDirection::Vector(unit),
+            scale,
+            passes: PassFilter::All,
+        })
+        .unwrap();
+    run(engine, &request);
+    let by_vector = engine.read_activation(23, Site::ResidPre, 4).unwrap();
+    engine.clear_interventions();
+
+    // Both paths add `scale * unit`, so the activations entering the last visit are identical.
+    assert_eq!(
+        by_token, by_vector,
+        "Token(id) and the unit vector steer differently"
+    );
+}
+
+#[test]
+fn sampling_is_reproducible_with_a_seed_and_fresh_without_one() {
+    let (engine, _guard) = engine();
+    let Some(engine) = engine else {
+        eprintln!("SKIPPED: no checkpoint");
+        return;
+    };
+    engine.clear_interventions();
+    let prompt: Vec<u32> = engine
+        .tokenize("Once upon a time,")
+        .unwrap()
+        .iter()
+        .map(|token| token.id)
+        .collect();
+    let sampled = |seed: Option<u64>, top_p: f32, temperature: f32, max_new: u32| GenerateRequest {
+        request_id: "test".to_string(),
+        prompt: prompt.clone(),
+        max_new_tokens: max_new,
+        sampling: tl_api::Sampling {
+            temperature,
+            top_p,
+            seed,
+        },
+        stop_ids: Vec::new(),
+        lens: LensOptions {
+            trace_prompt: false,
+            logit_lens_top_k: 0,
+            next_top_k: 0,
+        },
+    };
+    // No seed: every request is a fresh draw. Compare long continuations: two 16-token samples of this prompt
+    // agreeing would be a coincidence of order 1e-6.
+    let first = run(engine, &sampled(None, 1.0, 1.0, 16)).0.generated;
+    let second = run(engine, &sampled(None, 1.0, 1.0, 16)).0.generated;
+    assert_ne!(first, second, "unseeded sampling repeated itself");
+    // A seed: the same sequence every time.
+    let seeded = run(engine, &sampled(Some(7), 1.0, 1.0, 4)).0.generated;
+    assert_eq!(
+        seeded,
+        run(engine, &sampled(Some(7), 1.0, 1.0, 4)).0.generated
+    );
+    // A nucleus of nothing is a request the caller must spell out, not a silent greedy run.
+    for top_p in [0.0, -1.0, 2.0, f32::NAN] {
+        let error = engine
+            .generate(&sampled(None, top_p, 1.0, 2), &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .expect_err("top_p outside (0, 1] is refused");
+        assert!(format!("{error}").contains("top_p"), "{error}");
+    }
+}
+
+#[test]
 fn loop_passes_one_shortens_the_schedule_and_still_talks() {
     let (engine, _guard) = engine();
     let Some(engine) = engine else {
@@ -506,13 +790,15 @@ fn kernels_swap_without_changing_the_tokens() {
     };
     engine.clear_interventions();
     let slots = engine.kernels();
-    assert_eq!(slots.len(), 2);
+    assert_eq!(slots.len(), 3);
     assert_eq!(slots[0].op, "matmul");
+    assert_eq!(slots[1].op, "expert_matmul");
     assert!(slots[0].available.contains(&"blocked".to_string()));
     assert!(slots[0].available.contains(&"reference".to_string()));
-    assert_eq!(slots[1].op, "expert_decode");
-    assert!(slots[1].available.contains(&"cached".to_string()));
-    assert!(slots[1].available.contains(&"direct".to_string()));
+    assert_eq!(slots[2].op, "expert_decode");
+    assert!(slots[2].available.contains(&"fused".to_string()));
+    assert!(slots[2].available.contains(&"cached".to_string()));
+    assert!(slots[2].available.contains(&"direct".to_string()));
 
     let prompt: Vec<u32> = engine
         .tokenize("1, 2, 3, 4, 5, 6,")
@@ -532,15 +818,33 @@ fn kernels_swap_without_changing_the_tokens() {
         "the reference matmul changed the tokens"
     );
 
-    engine.set_kernel("expert_decode", "direct").unwrap();
-    assert_eq!(engine.kernels()[1].active, "direct");
-    let direct = run(engine, &request).0.generated;
-    engine.set_kernel("expert_decode", "cached").unwrap();
+    engine.set_kernel("expert_matmul", "reference").unwrap();
+    assert_eq!(engine.kernels()[1].active, "reference");
+    let expert_reference = run(engine, &request).0.generated;
+    engine.set_kernel("expert_matmul", "blocked").unwrap();
     assert_eq!(
-        direct, baseline,
-        "decoding without the cache changed the tokens"
+        expert_reference, baseline,
+        "the reference expert product changed the tokens"
     );
+
+    // Every `expert_decode` implementation produces the same tokens and the same residual norms.
+    let baseline_traces = traces(&run(engine, &request).1);
+    for implementation in ["fused", "direct", "cached"] {
+        engine.set_kernel("expert_decode", implementation).unwrap();
+        assert_eq!(engine.kernels()[2].active, implementation);
+        let (summary, events) = run(engine, &request);
+        assert_eq!(
+            summary.generated, baseline,
+            "{implementation} changed the tokens"
+        );
+        assert_eq!(
+            traces(&events),
+            baseline_traces,
+            "{implementation} changed the residual norms"
+        );
+    }
     assert!(engine.set_kernel("matmul", "nonsense").is_err());
+    assert!(engine.set_kernel("expert_matmul", "nonsense").is_err());
     assert!(engine.set_kernel("nonsense", "blocked").is_err());
 }
 
@@ -569,6 +873,17 @@ fn the_weights_browser_lists_and_summarises_tensors() {
         .find(|tensor| tensor.name == "model.llm.layers.20.mlp.experts.w13_weight")
         .expect("a layer-20 expert tensor is listed");
     assert_eq!(mxfp8.format, "mxfp8");
+    // Format names: `fp8` for an e4m3 value, `u8-exp` for an MXFP8 block scale.
+    let fp8 = tensors
+        .iter()
+        .find(|tensor| tensor.name == "model.llm.layers.0.mlp.experts.w13_weight_scale")
+        .expect("an NVFP4 scale tensor is listed");
+    assert_eq!(fp8.format, "fp8");
+    let exponent = tensors
+        .iter()
+        .find(|tensor| tensor.name == "model.llm.layers.20.mlp.experts.w13_weight_scale")
+        .expect("an MXFP8 scale tensor is listed");
+    assert_eq!(exponent.format, "u8-exp");
 
     let norm = engine
         .tensor_stats("model.llm.norm.weight")
@@ -582,6 +897,17 @@ fn the_weights_browser_lists_and_summarises_tensors() {
     assert_eq!(expert_stats.count, 128 * 2304 * 1152);
     assert!(expert_stats.rms > 0.0 && expert_stats.rms < 1.0);
     assert!(engine.tensor_stats("no.such.tensor").is_err());
+    // MXFP8 block scales are ue8m0 exponents; their statistics are the values they stand for, not bytes.
+    let scales = engine
+        .tensor_stats("model.llm.layers.20.mlp.experts.w13_weight_scale")
+        .expect("a layer-20 scale tensor");
+    assert!(
+        scales.max <= 1024.0 && scales.min > 0.0 && scales.rms < 16.0,
+        "ue8m0 scales look like raw bytes: min {} max {} rms {}",
+        scales.min,
+        scales.max,
+        scales.rms
+    );
 }
 
 #[test]
@@ -666,6 +992,23 @@ fn invalid_requests_and_interventions_are_refused() {
             passes: PassFilter::Only(vec![7]),
         })
         .is_err());
+    // Layer 2 is in the prelude: it only runs in pass 0, so a filter of pass 1 selects no visit.
+    assert!(engine
+        .add_intervention(Intervention::AblateExpert {
+            layer: 2,
+            expert: 0,
+            passes: PassFilter::Only(vec![1]),
+        })
+        .is_err());
+    // The same filter on a core layer is fine.
+    assert!(engine
+        .add_intervention(Intervention::AblateExpert {
+            layer: 7,
+            expert: 0,
+            passes: PassFilter::Only(vec![1]),
+        })
+        .is_ok());
+    engine.clear_interventions();
     let id = engine
         .add_intervention(Intervention::AblateExpert {
             layer: 1,

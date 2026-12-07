@@ -14,19 +14,36 @@ use crate::inkling::config::TextConfig;
 use crate::inkling::model::expect_shape;
 use crate::inkling::profile::{self, Stage};
 use crate::ops::{matmul_nt_bf16, sigmoid, Mat};
+use crate::quant;
 use crate::quant::{decode_mxfp8_bf16, decode_nvfp4_bf16, quantize_activations, ExpertFormat};
 use crate::weights::{Checkpoint, ExpertKey, ExpertProjection, SharedExpertCache};
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Which `expert_decode` implementation is active: `0` caches decoded matrices, `1` decodes every use.
-static EXPERT_DECODE_IMPL: AtomicU8 = AtomicU8::new(0);
+/// `expert_decode` indices: the fused product, the decoded `bf16` cache (the default), and decoding on every
+/// use.
+const FUSED: u8 = 0;
+const CACHED: u8 = 1;
+const DIRECT: u8 = 2;
+
+/// Which `expert_decode` implementation is active.
+///
+/// The default is the decoded `bf16` cache: measured against the fused product on this machine, the cache
+/// hits often enough that its larger reads beat the fused path's per-element decode (2.8-3.1 tok/s against
+/// 1.7; see done-3.md). `fused` is selectable and keeps no decoded matrix at all.
+static EXPERT_DECODE_IMPL: AtomicU8 = AtomicU8::new(CACHED);
 
 /// The names of the available `expert_decode` implementations, in registry order.
-pub const EXPERT_DECODE_IMPLEMENTATIONS: [&str; 2] = ["cached", "direct"];
+///
+/// * `fused`: the stored 4- or 8-bit weights are decoded one row at a time inside the product, into a
+///   per-thread `bf16` buffer. Nothing decoded is kept, so the working set is the checkpoint's own expert
+///   bytes (~14 GB) and the host page cache holds them; the results are identical to `direct`.
+/// * `cached` (default): decoded `bf16` matrices in a bounded LRU.
+/// * `direct`: decode a whole matrix on every use, no cache.
+pub const EXPERT_DECODE_IMPLEMENTATIONS: [&str; 3] = ["fused", "cached", "direct"];
 
 /// The name of the active `expert_decode` implementation.
 pub fn expert_decode_implementation() -> &'static str {
-    EXPERT_DECODE_IMPLEMENTATIONS[usize::from(EXPERT_DECODE_IMPL.load(Ordering::Relaxed).min(1))]
+    EXPERT_DECODE_IMPLEMENTATIONS[usize::from(EXPERT_DECODE_IMPL.load(Ordering::Relaxed).min(2))]
 }
 
 /// Select the `expert_decode` implementation by name. Returns false for an unknown name.
@@ -42,10 +59,6 @@ pub fn set_expert_decode_implementation(name: &str) -> bool {
         None => false,
     }
 }
-
-/// One routed expert's weighted output: the token, the expert, its routing probability and the
-/// `hidden`-wide contribution.
-pub type ExpertContribution = (usize, usize, f32, Vec<f32>);
 
 /// The routed experts' output for one layer visit.
 #[derive(Debug, Clone)]
@@ -263,6 +276,89 @@ impl MoeWeights {
         .with_context(|| format!("decoding expert {expert} of {}", pair.codes))
     }
 
+    /// One expert matrix's stored bytes: `(codes, scales)`, sliced for that expert.
+    #[allow(clippy::too_many_arguments)]
+    fn slices<'a>(
+        &self,
+        checkpoint: &'a Checkpoint,
+        pair: &TensorPair,
+        expert: usize,
+        rows: usize,
+        cols: usize,
+    ) -> Result<(&'a [u8], &'a [u8])> {
+        let code_stride = if self.format == ExpertFormat::NvFp4 {
+            rows * cols / 2
+        } else {
+            rows * cols
+        };
+        let scale_stride = rows * (cols / self.format.block());
+        let codes = checkpoint.bytes(&pair.codes)?;
+        let scales = checkpoint.bytes(&pair.scales)?;
+        let start = expert * code_stride;
+        let scale_start = expert * scale_stride;
+        if start + code_stride > codes.len() || scale_start + scale_stride > scales.len() {
+            bail!(
+                "expert {expert} of {} is past the end of its tensor",
+                pair.codes
+            );
+        }
+        Ok((
+            &codes[start..start + code_stride],
+            &scales[scale_start..scale_start + scale_stride],
+        ))
+    }
+
+    /// One expert projection's product through the active `expert_decode` implementation.
+    #[allow(clippy::too_many_arguments)]
+    fn project(
+        &self,
+        checkpoint: &Checkpoint,
+        cache: &SharedExpertCache,
+        layer: usize,
+        projection: ExpertProjection,
+        expert: usize,
+        x: &[f32],
+        rows: usize,
+        out: usize,
+        inner: usize,
+    ) -> Result<Vec<f32>> {
+        match EXPERT_DECODE_IMPL.load(Ordering::Relaxed) {
+            FUSED => {
+                // Fused: expand one stored row at a time inside the product.
+                let pair = match projection {
+                    ExpertProjection::GateUp => &self.gate_up,
+                    ExpertProjection::Down => &self.down,
+                };
+                let (codes, scales) = self.slices(checkpoint, pair, expert, out, inner)?;
+                let format = self.format;
+                let code_pack = if format == ExpertFormat::NvFp4 { 2 } else { 1 };
+                let block = format.block();
+                let codes_per_row = inner / code_pack;
+                let scales_per_row = inner / block;
+                Ok(crate::ops::matmul_nt_expanded(
+                    x,
+                    rows,
+                    inner,
+                    out,
+                    |row, buffer| {
+                        quant::decode_row_bf16(
+                            format,
+                            &codes[row * codes_per_row..(row + 1) * codes_per_row],
+                            &scales[row * scales_per_row..(row + 1) * scales_per_row],
+                            inner,
+                            buffer,
+                        );
+                    },
+                ))
+            }
+            _ => {
+                let matrix =
+                    self.matrix(checkpoint, cache, layer, projection, expert, out, inner)?;
+                Ok(matmul_nt_bf16(x, rows, inner, &matrix, out))
+            }
+        }
+    }
+
     /// Look a decoded matrix up, or decode and cache it.
     #[allow(clippy::too_many_arguments)]
     fn matrix(
@@ -280,7 +376,8 @@ impl MoeWeights {
             projection,
             expert: expert as u16,
         };
-        let direct = EXPERT_DECODE_IMPL.load(Ordering::Relaxed) == 1;
+        // `direct` decodes on every use and keeps nothing; `fused` never reaches here.
+        let direct = EXPERT_DECODE_IMPL.load(Ordering::Relaxed) == DIRECT;
         if !direct {
             if let Some(data) = cache.lock().get(key) {
                 return Ok(data);
@@ -313,22 +410,7 @@ impl MoeWeights {
         rows: usize,
         ablated: &[u16],
     ) -> Result<MoeOutput> {
-        self.run(checkpoint, cache, layer, x, rows, ablated, None)
-    }
-
-    /// The weighted output of every routed expert, per token, for inspection.
-    #[allow(clippy::too_many_arguments)]
-    pub fn contributions(
-        &self,
-        checkpoint: &Checkpoint,
-        cache: &SharedExpertCache,
-        layer: usize,
-        x: &[f32],
-        rows: usize,
-    ) -> Result<Vec<ExpertContribution>> {
-        let mut traced = Vec::new();
-        self.run(checkpoint, cache, layer, x, rows, &[], Some(&mut traced))?;
-        Ok(traced)
+        self.run(checkpoint, cache, layer, x, rows, ablated)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -340,7 +422,6 @@ impl MoeWeights {
         x: &[f32],
         rows: usize,
         ablated: &[u16],
-        mut trace: Option<&mut Vec<ExpertContribution>>,
     ) -> Result<MoeOutput> {
         let hidden = self.hidden;
         if x.len() != rows * hidden {
@@ -383,7 +464,7 @@ impl MoeWeights {
         }
         let mut experts_seen: Vec<usize> = groups.keys().copied().collect();
         experts_seen.sort_unstable();
-        let contrib = |expert: usize| -> Result<Vec<(usize, f32, Vec<f32>)>> {
+        let contrib = |expert: usize| -> Result<Vec<(usize, Vec<f32>)>> {
             self.expert_output(
                 checkpoint,
                 cache,
@@ -397,14 +478,11 @@ impl MoeWeights {
         // The experts are independent, but each product already runs across every thread; running them
         // in parallel as well measured slower (nested teams fight over the same cores), so they run in
         // order and the threads are used inside each product.
-        let mut contributions: Vec<(usize, f32, Vec<f32>)> = Vec::new();
+        let mut contributions: Vec<(usize, Vec<f32>)> = Vec::new();
         for expert in experts_seen {
             contributions.extend(contrib(expert)?);
         }
-        for (token, probability, values) in contributions {
-            if let Some(trace) = trace.as_deref_mut() {
-                trace.push((token, 0, probability, values.clone()));
-            }
+        for (token, values) in contributions {
             let dst = &mut out[token * hidden..(token + 1) * hidden];
             for i in 0..hidden {
                 dst[i] += values[i];
@@ -416,7 +494,7 @@ impl MoeWeights {
         })
     }
 
-    /// One expert's weighted contribution for the rows assigned to it: `(token, probability, values)`.
+    /// One expert's weighted contribution for the rows assigned to it: `(token, contribution)`.
     #[allow(clippy::too_many_arguments)]
     fn expert_output(
         &self,
@@ -427,23 +505,24 @@ impl MoeWeights {
         assigned: &[(usize, f32)],
         x: &[f32],
         hidden: usize,
-    ) -> Result<Vec<(usize, f32, Vec<f32>)>> {
+    ) -> Result<Vec<(usize, Vec<f32>)>> {
         let count = assigned.len();
         let mut gathered = Vec::with_capacity(count * hidden);
         for (row, _) in assigned {
             gathered.extend_from_slice(&x[row * hidden..(row + 1) * hidden]);
         }
         let (quantised, outer) = quantize_activations(&gathered, count, hidden, self.format);
-        let gate_up = self.matrix(
+        let mut pairs = self.project(
             checkpoint,
             cache,
             layer,
             ExpertProjection::GateUp,
             expert,
+            &quantised,
+            count,
             2 * self.intermediate,
             hidden,
         )?;
-        let mut pairs = matmul_nt_bf16(&quantised, count, hidden, &gate_up, 2 * self.intermediate);
         let gate_outer = self.gate_up_outer[expert];
         for (row, _) in assigned.iter().enumerate() {
             let scale = outer[row] * gate_outer;
@@ -466,16 +545,17 @@ impl MoeWeights {
         }
         let (quantised_mid, outer_mid) =
             quantize_activations(&activated, count, self.intermediate, self.format);
-        let down = self.matrix(
+        let mut projected = self.project(
             checkpoint,
             cache,
             layer,
             ExpertProjection::Down,
             expert,
+            &quantised_mid,
+            count,
             hidden,
             self.intermediate,
         )?;
-        let mut projected = matmul_nt_bf16(&quantised_mid, count, self.intermediate, &down, hidden);
         let down_outer = self.down_outer[expert];
         let mut out = Vec::with_capacity(count);
         for (row, (token, probability)) in assigned.iter().enumerate() {
@@ -484,7 +564,7 @@ impl MoeWeights {
             for value in values.iter_mut() {
                 *value *= scale;
             }
-            out.push((*token, *probability, values));
+            out.push((*token, values));
         }
         let _ = &mut projected;
         Ok(out)

@@ -123,6 +123,7 @@ fn load_engine(model: &str, expert_cache_gib: Option<f64>) -> Result<InklingEngi
         EngineOptions {
             expert_cache_gib,
             threads: None,
+            stored_positions: None,
         },
     )
     .map_err(|error| format!("cannot load the engine: {error:#}"))?;
@@ -324,14 +325,14 @@ fn run_generate(
         println!();
         println!("lens: the first visit whose top logit-lens candidate is the token produced next");
         println!(
-            "{:<8} {:<10} {:<14} {:<12} {:<24}",
+            "{:<8} {:<16} {:<16} {:<12} {:<16}",
             "position", "token", "next token", "first visit", "last visit top-1"
         );
-        for (index, (position, id, _text, last_top, tops)) in lens_rows.iter().enumerate() {
+        for (index, (position, _id, text, last_top, tops)) in lens_rows.iter().enumerate() {
             let produced = lens_rows.get(index + 1).map(|row| row.1);
             let produced_text = lens_rows
                 .get(index + 1)
-                .map(|row| row.2.clone())
+                .map(|row| escape(&row.2))
                 .unwrap_or_else(|| "<end>".to_string());
             let first = produced.and_then(|produced| {
                 tops.iter()
@@ -339,11 +340,11 @@ fn run_generate(
                     .map(|visit| visit.to_string())
             });
             println!(
-                "{position:<8} {:<10} {:<14} {:<12} {:<24}",
-                id,
-                format!("{produced_text:?}"),
+                "{position:<8} {:<16} {:<16} {:<12} {:<16}",
+                escape(text),
+                produced_text,
                 first.unwrap_or_else(|| "-".to_string()),
-                format!("{last_top:?}"),
+                escape(last_top),
             );
         }
     }
@@ -387,6 +388,20 @@ fn run_inspect(model: &str, stats: Option<&str>) -> ExitCode {
         println!("{} text-model tensors", tensors.len());
         ExitCode::SUCCESS
     }
+}
+
+/// A token's text on one line: control characters are made visible (`\n` for a newline, `\t` for a tab).
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The key in force: the flag wins, then the environment. A blank value from either is no key at all, so the

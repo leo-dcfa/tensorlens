@@ -54,6 +54,9 @@ pub struct VisitRecord {
     pub experts: Vec<Vec<(u16, f32)>>,
     /// Per position, whether an intervention changed something in this visit.
     pub intervened: Vec<bool>,
+    /// How many closed AttnRes blocks the expert read saw at this visit (including the block this visit
+    /// closes, if it is a boundary). A diagnostic for the tests and for anyone checking the block list.
+    pub closed_blocks: usize,
     /// The oracle-comparable sublayers, when asked for.
     pub sublayers: Option<VisitSublayers>,
 }
@@ -525,35 +528,32 @@ impl LayerWeights {
         )?;
         profile::add(Stage::Attention, started);
         let started = std::time::Instant::now();
-        let conv_attn = convolve(&self.attn_conv, attn_tail, &attn, rows, None);
-        // On a boundary visit the attention step *replaces* the stream, so its contribution is
-        // `conv(attn) - x`; everywhere else it is `conv(attn)`. One meaning for interventions.
-        let attn_scaled = plan
-            .intervention
-            .map(|intervention| !intervention.attn.is_empty())
-            .unwrap_or(false);
-        let mut delta = conv_attn.clone();
-        if self.is_boundary {
-            for i in 0..rows * hidden {
-                delta[i] -= stream[i];
+        let mut attn_out = convolve(&self.attn_conv, attn_tail, &attn, rows, None);
+        // The attention step's contribution is `conv(attn)`, and `AttnOut` interventions act on exactly that:
+        //
+        // * on an ordinary visit the stream stays and `conv(attn)` is added to it, so `attn_out` is the
+        //   addition and the visit's stream is `stream + attn_out`;
+        // * on a **boundary** visit the stream is closed into the block list and `conv(attn)` *becomes* the
+        //   new partial stream. `attn_out` is then that new partial, not a delta: a factor of zero leaves an
+        //   empty partial (attention removed), a single dimension can be zeroed, and the block list gets the
+        //   incoming stream appended exactly once either way. Never is the old stream left in both places.
+        if let Some(intervention) = plan.intervention {
+            if !intervention.attn.is_empty() {
+                intervention.apply_attn(&mut attn_out, rows, hidden);
             }
         }
-        if attn_scaled {
-            if let Some(intervention) = plan.intervention {
-                intervention.apply_attn(&mut delta, rows, hidden);
-            }
-        }
-        let residual = if self.is_boundary && !attn_scaled {
-            // Exactly `conv(attn)`, as the reference writes it (no round trip through the stream).
-            conv_attn
+        let residual = if self.is_boundary {
+            attn_out.clone()
         } else {
             let mut residual = stream.clone();
             for i in 0..rows * hidden {
-                residual[i] += delta[i];
+                residual[i] += attn_out[i];
             }
             residual
         };
         if self.is_boundary {
+            // The block that closes here is the stream as it entered the visit; the partial restarts from
+            // the attention output above.
             closed.push(stream.clone());
         }
         profile::add(Stage::Convolutions, started);
@@ -608,13 +608,14 @@ impl LayerWeights {
             });
             Some(VisitRecord {
                 resid_norm: norm(&stream),
-                attn_norm: norm(&delta),
+                attn_norm: norm(&attn_out),
                 mlp_norm: norm(&mlp_delta),
                 resid_pre: stream,
-                attn_out: delta,
+                attn_out,
                 mlp_out: mlp_delta,
                 experts: routed.routed,
                 intervened: vec![touched; rows],
+                closed_blocks: closed.len(),
                 sublayers,
             })
         } else {
