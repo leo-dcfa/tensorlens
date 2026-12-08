@@ -39,6 +39,10 @@
   const V = {
     /// While a request runs, everything follows the newest token.
     following: false,
+    /// The token the stream last showed, kept when nothing is pinned.
+    shownPos: null,
+    /// Which circle of the pinned layer was clicked: attention, the stream or the MLP.
+    pinnedKind: null,
     streamNodes: [],
     streamHover: null,
     frame: 0,
@@ -116,19 +120,25 @@
 
   function streamPosition() {
     const pinned = S.selected ? S.columns[S.selected.position] : null;
-    if (!V.following && pinned && pinned.visits && pinned.visits.length) return S.selected.position;
+    if (!V.following && pinned && pinned.visits && pinned.visits.length) {
+      V.shownPos = S.selected.position;
+      return V.shownPos;
+    }
+    // Letting go of a pin does not change the word on show.
+    const shown = V.shownPos === null ? null : S.columns[V.shownPos];
+    if (!V.following && shown && shown.visits && shown.visits.length) return V.shownPos;
     return lastTraced();
   }
 
   /// Pin a token (and a layer visit: the one already pinned, else the last). One pin drives the grid's
   /// selection, the stream and the neurons.
-  function pin(position, visit) {
+  function pin(position, visit, keep) {
     const column = S.columns[position];
     if (!column || !column.visits || !column.visits.length) return;
     let at = visit;
     if (at === null) at = S.selected ? S.selected.visit : column.visits.length - 1;
     V.following = false;
-    app.selectCell(position, Math.min(at, column.visits.length - 1), true);
+    app.selectCell(position, Math.min(at, column.visits.length - 1), !keep);
   }
 
   function renderChips(force) {
@@ -938,7 +948,13 @@
       return;
     }
     el.neuronSite.value = item.kind === 'attn' ? 'attn_out' : item.kind === 'mlp' ? 'mlp_out' : 'resid_pre';
-    pin(position, item.visit);
+    // Attention, the stream and the MLP of one layer are the same cell: moving between them changes what the
+    // neurons show, and only a second click on the very same circle lets go.
+    const same = S.selected && S.selected.position === position && S.selected.visit === item.visit;
+    const again = same && V.pinnedKind === item.kind;
+    V.pinnedKind = again ? null : item.kind;
+    if (same && !again) return loadNeurons();
+    pin(position, item.visit, !again);
   });
 
   el.neuronCanvas.addEventListener('mousemove', function (event) {
@@ -1018,6 +1034,7 @@
       if (kind === 'reset') {
         V.vectors.clear();
         V.following = true;
+        V.shownPos = null;
         V.chips = '';
         V.neuron.series = null;
         neuronMessage('Generating…');
