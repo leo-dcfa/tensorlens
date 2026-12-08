@@ -131,6 +131,7 @@ async fn dashboard_assets_are_embedded() {
     for (path, marker) in [
         ("/", "<!doctype html>"),
         ("/app.js", "TensorLens dashboard"),
+        ("/views.js", "the stream view"),
         ("/logo.svg", "<svg"),
         ("/favicon.ico", "<svg"),
         ("/style.css", ":root"),

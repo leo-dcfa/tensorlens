@@ -26,6 +26,10 @@ times, take it all back. No restart, same weights.
 
 ![interventions](docs/interventions.gif)
 
+**More than one way to look.** The stream view follows one token through the layers as circles the data flows
+through; the neurons view shows every dimension of one activation, and follows a neuron you click across all
+the visits, where it can be silenced, doubled or flipped.
+
 **Drive it from Python.** Traces and activations come back as numpy arrays ([`python/`](python/README.md)).
 
 ![the Python client](docs/python.gif)

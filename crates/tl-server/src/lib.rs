@@ -64,6 +64,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(routes::index))
         .route("/index.html", get(routes::index))
         .route("/app.js", get(routes::app_js))
+        .route("/views.js", get(routes::views_js))
         .route("/style.css", get(routes::style_css))
         .route("/logo.svg", get(routes::logo_svg))
         .route("/favicon.ico", get(routes::favicon))
@@ -163,7 +164,12 @@ fn is_public(method: &Method, path: &str) -> bool {
     *method == Method::GET
         && matches!(
             path,
-            "/" | "/index.html" | "/app.js" | "/style.css" | "/logo.svg" | "/favicon.ico"
+            "/" | "/index.html"
+                | "/app.js"
+                | "/views.js"
+                | "/style.css"
+                | "/logo.svg"
+                | "/favicon.ico"
         )
 }
 

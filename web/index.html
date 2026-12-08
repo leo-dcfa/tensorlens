@@ -36,7 +36,12 @@
   <section class="panel">
     <div class="row controls">
       <strong>token flow</strong>
-      <label><span class="tip" tabindex="0" data-tip="What the cell colour shows.
+      <span id="view-tabs" class="tabs">
+        <button type="button" data-view="grid" title="every token and every layer at once">grid</button>
+        <button type="button" data-view="stream" title="one token flowing through the layers">stream</button>
+        <button type="button" data-view="neurons" title="the neurons of one cell">neurons</button>
+      </span>
+      <label class="grid-only"><span class="tip" tabindex="0" data-tip="What the cell colour shows.
 • residual norm: the size of the state entering the layer.
 • attention norm: how much attention wrote there (information moved in from other tokens).
 • mlp norm: how much the MLP or experts wrote (knowledge being recalled).
@@ -50,17 +55,50 @@
           <option value="intervened">intervened</option>
         </select>
       </label>
-      <label><span class="tip" tabindex="0" data-tip="auto: colours stretch to the largest value in this request, best for seeing the pattern. absolute: a fixed scale, so two runs (before and after an intervention) can be compared by eye.">scale</span>
+      <label class="grid-only"><span class="tip" tabindex="0" data-tip="auto: colours stretch to the largest value in this request, best for seeing the pattern. absolute: a fixed scale, so two runs (before and after an intervention) can be compared by eye.">scale</span>
         <select id="norm-scale">
           <option value="auto">auto</option>
           <option value="fixed">absolute</option>
         </select>
       </label>
-      <span class="muted">hover a cell for detail, click to pin it</span>
+      <span class="muted grid-only">hover a cell for detail, click to pin it</span>
     </div>
     <div id="flow-wrap" class="canvas-wrap">
       <canvas id="flow"></canvas>
       <div id="tooltip" class="tooltip" hidden></div>
+    </div>
+
+    <div id="view-stream" hidden>
+      <div class="view-hint muted">One token on its way through the model, left to right. The middle line is the
+        stream; each layer reads it, and attention (above) and the MLP (below) write back into it. Bigger circles
+        write more. Pick a token, hover a circle, click it for the detail.</div>
+      <div id="stream-tokens" class="chips"></div>
+      <div id="stream-wrap" class="canvas-wrap"><canvas id="stream-canvas"></canvas></div>
+    </div>
+
+    <div id="view-neurons" hidden>
+      <div class="row controls">
+        <label>site
+          <select id="neuron-site">
+            <option value="resid_pre">resid_pre (the stream entering the layer)</option>
+            <option value="attn_out">attn_out (what attention wrote)</option>
+            <option value="mlp_out">mlp_out (what the MLP wrote)</option>
+          </select>
+        </label>
+        <label>order
+          <select id="neuron-order">
+            <option value="index">by number</option>
+            <option value="strength">strongest first</option>
+          </select>
+        </label>
+        <span id="neuron-title" class="muted"></span>
+      </div>
+      <div id="neuron-wrap" class="canvas-wrap"><canvas id="neuron-canvas"></canvas></div>
+      <div id="neuron-detail" hidden>
+        <div class="row spaced"><strong id="series-title"></strong></div>
+        <canvas id="series-canvas"></canvas>
+        <div id="series-actions" class="row"></div>
+      </div>
     </div>
   </section>
 
@@ -147,10 +185,12 @@ Layer numbers match the row labels of the token flow. Sites: resid_pre is the st
 
     <section class="panel">
       <div class="row"><strong><span class="tip" tabindex="0" data-tip="The compute routines the engine is running, each replaceable while it serves. &#x27;builtin&#x27; is the original. Other entries come from files in the folder the server was started with (--kernel-dir, named slot.variant.cu). Pick one and the next token uses it.">kernels</span></strong></div>
-      <table class="table" id="kernel-table">
-        <thead><tr><th>op</th><th>implementation</th></tr></thead>
-        <tbody></tbody>
-      </table>
+      <div class="scroll tall">
+        <table class="table" id="kernel-table">
+          <thead><tr><th>op</th><th>implementation</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
       <div class="row spaced"><strong>weights</strong><span id="tensor-stats" class="muted"></span></div>
       <div class="scroll">
         <table class="table" id="tensor-table">
@@ -163,6 +203,8 @@ Layer numbers match the row labels of the token flow. Sites: resid_pre is the st
 </main>
 
 <div id="tip-box" class="tip-box" hidden></div>
+<div id="view-tip" class="tip-box" hidden></div>
 <script src="/app.js"></script>
+<script src="/views.js"></script>
 </body>
 </html>

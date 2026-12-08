@@ -495,3 +495,84 @@ button.ghost:hover:not(:disabled) {
 .tip-box[hidden] {
   display: none;
 }
+
+.tabs {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.tabs button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 14px;
+  font-size: 13px;
+}
+
+.tabs button + button {
+  border-left: 1px solid var(--line);
+}
+
+.tabs button.on {
+  background: var(--accent-dim);
+  color: #ffffff;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.view-hint {
+  margin: 2px 0 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  max-width: 1100px;
+}
+
+.chips {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 2px 0 8px;
+}
+
+.chip {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--muted);
+  background: var(--panel-2);
+  white-space: pre;
+}
+
+.chip.made {
+  color: var(--text);
+}
+
+.chip.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+#stream-canvas,
+#neuron-canvas,
+#series-canvas {
+  display: block;
+}
+
+#neuron-wrap {
+  padding: 8px;
+}
+
+#series-actions {
+  margin-top: 8px;
+}
+
+.scroll.tall {
+  max-height: 300px;
+}

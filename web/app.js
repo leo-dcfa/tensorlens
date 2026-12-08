@@ -538,6 +538,7 @@
       state.max = { resid: 1, attn: 1, mlp: 1 };
       state.expertCounts = new Map();
       state.expertMax = 1;
+      notifyViews('reset');
       setStatus('generating…');
       ensureCanvas(true);
       scheduleDraw();
@@ -565,6 +566,7 @@
       return;
     }
     if (event.type === 'request_end') {
+      notifyViews('done');
       setStatus(
         event.generated_tokens +
           ' tokens in ' +
@@ -709,9 +711,12 @@
   }
 
   function selectCell(position, visit) {
+    const before = state.selected;
     state.selected = { position: position, visit: visit };
+    if (before) markDirty(before.position);
     markDirty(position);
     renderCellDetail();
+    notifyViews('select');
   }
 
   function renderCellDetail() {
@@ -1368,6 +1373,21 @@
     return (bytes / 1073741824).toFixed(bytes < 10737418240 ? 1 : 0) + ' GB';
   }
 
+  /// The line beside the title. The selector carries the model's name when there is one.
+  function renderModelName() {
+    if (!state.info) return;
+    const named = dom.modelSelect && !dom.modelSelect.hidden;
+    dom.modelName.textContent =
+      (named ? '' : state.info.name + ' · ') +
+      state.info.architecture +
+      ' · ' +
+      state.info.num_layers +
+      ' layers / ' +
+      state.visits.length +
+      ' visits' +
+      (state.info.num_experts ? ' · ' + state.info.num_experts + ' experts' : '');
+  }
+
   async function loadModels() {
     if (!dom.modelSelect) return;
     let listed;
@@ -1388,6 +1408,7 @@
       dom.modelSelect.append(entry);
     }
     dom.modelSelect.hidden = models.length < 2;
+    renderModelName();
   }
 
   async function switchModel() {
@@ -1471,17 +1492,7 @@
         if (dom.prompt.value === dom.prompt.defaultValue) dom.prompt.value = 'The capital of France is';
       }
       renderSettings();
-      dom.modelName.textContent =
-        state.info.name +
-        ' · ' +
-        state.info.architecture +
-        ' · ' +
-        state.info.num_layers +
-        ' layers / ' +
-        state.visits.length +
-        ' visits · ' +
-        state.info.num_experts +
-        ' experts';
+renderModelName();
     } catch (error) {
       setStatus('cannot read /lens/info: ' + error.message);
       fillLayerSelects(24);
@@ -1504,7 +1515,29 @@
     chosenTokenId: chosenTokenId,
     readStreamPayload: readStreamPayload,
     draw: flushDraw,
+    // For web/views.js, the other views of the same data.
+    apiJson: apiJson,
+    selectCell: selectCell,
+    traceAt: traceAt,
+    visitInfo: visitInfo,
+    visitLabel: visitLabel,
+    displayToken: displayToken,
+    fmt: fmt,
+    pct: pct,
+    ramp: ramp,
+    setStatus: setStatus,
+    addIntervention: addIntervention,
+    toggleAblation: toggleAblation,
+    redraw: function () {
+      ensureCanvas(true);
+      scheduleDraw();
+    },
   };
+
+  /// Tell the other views (web/views.js, when it is loaded) that something changed.
+  function notifyViews(kind) {
+    if (window.tensorlensViews) window.tensorlensViews.update(kind);
+  }
 
   document.addEventListener('DOMContentLoaded', init);
 })();

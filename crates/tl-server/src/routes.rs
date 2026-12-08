@@ -20,6 +20,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 const INDEX_HTML: &str = include_str!("../../../web/index.html");
 const APP_JS: &str = include_str!("../../../web/app.js");
+const VIEWS_JS: &str = include_str!("../../../web/views.js");
 const STYLE_CSS: &str = include_str!("../../../web/style.css");
 const LOGO_SVG: &str = include_str!("../../../web/logo.svg");
 
@@ -319,6 +320,10 @@ pub(crate) async fn index() -> Response {
 
 pub(crate) async fn app_js() -> Response {
     asset("application/javascript; charset=utf-8", APP_JS)
+}
+
+pub(crate) async fn views_js() -> Response {
+    asset("application/javascript; charset=utf-8", VIEWS_JS)
 }
 
 pub(crate) async fn style_css() -> Response {
