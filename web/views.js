@@ -495,7 +495,14 @@
     return values;
   }
 
+  /// The neurons panel is reading from the server: what it shows is stale until this is off again.
+  function waiting(on) {
+    el.neuronWrap.classList.toggle('busy', on);
+    el.neuronTitle.classList.toggle('busy', on);
+  }
+
   function neuronMessage(text) {
+    waiting(/…$/.test(text));
     el.neuronTitle.textContent = text;
     sized(el.neuronCanvas, Math.max(320, el.neuronWrap.clientWidth), 10);
     el.neuronDetail.hidden = true;
@@ -518,6 +525,7 @@
     const title =
       'token ' + JSON.stringify(column.token.text) + ' · position ' + selected.position + ' · visit ' +
       selected.visit + ' · layer ' + (info ? info.layer : '?');
+    waiting(true);
     el.neuronTitle.textContent = title + ' · reading…';
     let values;
     try {
@@ -543,6 +551,7 @@
       orderNeurons();
     }
     drawNeuronView();
+    waiting(false);
     if (V.neuron.dim !== null && V.neuron.dim < values.length) loadSeries();
     else el.neuronDetail.hidden = true;
   }
@@ -749,6 +758,7 @@
     const token = V.neuron.token;
     el.neuronDetail.hidden = false;
     el.seriesActions.textContent = '';
+    el.seriesTitle.classList.add('busy');
     const series = new Array(count).fill(null);
     for (let start = 0; start < count; start += 6) {
       el.seriesTitle.textContent = 'neuron ' + dim + ' · reading visit ' + start + ' of ' + count + '…';
@@ -769,6 +779,7 @@
       if (token !== V.neuron.token || dim !== V.neuron.dim) return;
     }
     V.neuron.series = series;
+    el.seriesTitle.classList.remove('busy');
     el.seriesTitle.textContent =
       'neuron ' + dim + ' of ' + site + ', for token ' + JSON.stringify(column.token.text) +
       ': its value at every visit (click a point to move there)';

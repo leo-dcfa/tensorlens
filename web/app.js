@@ -1085,6 +1085,8 @@
     state.generating = busy;
     dom.generate.disabled = busy;
     dom.stop.disabled = !busy;
+    dom.status.classList.toggle('busy', busy);
+    for (const id of ['flow-wrap', 'stream-wrap']) byId(id).classList.toggle('busy', busy);
   }
 
   function stop() {
@@ -1428,6 +1430,7 @@
     const wanted = dom.modelSelect.value;
     dom.modelSelect.disabled = true;
     dom.generate.disabled = true;
+    dom.status.classList.add('busy');
     setStatus('switching to ' + wanted + '… (loading can take a while)');
     try {
       const switched = await postJson('/lens/models', { name: wanted });
@@ -1436,6 +1439,7 @@
       }
       window.location.reload();
     } catch (error) {
+      dom.status.classList.remove('busy');
       setStatus('cannot switch to ' + wanted + ': ' + error.message);
       dom.modelSelect.disabled = false;
       dom.generate.disabled = false;
