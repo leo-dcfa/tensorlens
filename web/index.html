@@ -11,7 +11,8 @@
 <header class="topbar">
   <img class="logo" src="/logo.svg" alt="" width="26" height="26">
   <h1>TensorLens</h1>
-  <select id="model-select" title="the model in use" hidden></select>
+  <select id="model-select" hidden></select>
+  <span id="model-tip" hidden><span class="tip" tabindex="0" role="note" data-tip="Which model answers. Switching loads it if it is not in memory; when memory is short, the least recently used models are unloaded first. Each model keeps its own interventions.">?</span></span>
   <span id="model-name" class="muted">…</span>
   <span id="conn" class="pill pill-wait">connecting</span>
   <button id="key-button" class="ghost" hidden>set API key</button>
@@ -23,8 +24,9 @@
       <textarea id="prompt" rows="2" spellcheck="false">Explain what a residual stream is, in one sentence.</textarea>
     </div>
     <div class="row controls">
-      <label>max tokens <input id="max-tokens" type="number" min="1" max="512" value="24"></label>
-      <label class="check"><input id="raw-mode" type="checkbox"> raw completion</label>
+      <span class="tip wide" tabindex="0" role="note" data-tip="What the model reads. With &#x27;raw completion&#x27; off it is sent as a chat message; with it on, the model continues exactly this text.">prompt ?</span>
+      <label>max tokens <span class="tip" tabindex="0" role="note" data-tip="How many new tokens to generate (1 to 512). Each one adds a column to the token flow. 20 to 40 is plenty to start.">?</span> <input id="max-tokens" type="number" min="1" max="512" value="24"></label>
+      <label class="check"><input id="raw-mode" type="checkbox"> raw completion</label><span class="tip" tabindex="0" role="note" data-tip="Off: your text is wrapped in the model&#x27;s chat format, so it answers you. On: the model simply continues your exact text. Use on for probes like &#x27;The capital of France is&#x27; and when comparing interventions, because nothing else is in the prompt. A model with no chat format is always raw.">?</span>
       <span id="model-settings" class="settings"></span>
       <button id="generate" class="primary">Generate</button>
       <button id="stop" disabled>Stop</button>
@@ -35,8 +37,13 @@
 
   <section class="panel">
     <div class="row controls">
-      <strong>token flow</strong>
-      <label>colour
+      <strong>token flow</strong><span class="tip" tabindex="0" role="note" data-tip="Each column is a token (grey: your prompt, white: generated). Each row is a layer visit, first at the top. A cell is the model&#x27;s state for that token at that layer, so reading a column downwards shows one token being computed. Hover a cell for a summary, click to pin it below.">?</span>
+      <label>colour <span class="tip" tabindex="0" role="note" data-tip="What the cell colour shows.
+• residual norm: the size of the state entering the layer.
+• attention norm: how much attention wrote there (information moved in from other tokens).
+• mlp norm: how much the MLP or experts wrote (knowledge being recalled).
+• lens agrees: bright where decoding the state at that layer already gives the token the model finally chose. This shows at which layer the answer is decided.
+• intervened: lights the cells your interventions acted on.">?</span>
         <select id="colour-mode">
           <option value="resid">residual norm</option>
           <option value="attn">attention norm</option>
@@ -45,7 +52,7 @@
           <option value="intervened">intervened</option>
         </select>
       </label>
-      <label>scale
+      <label>scale <span class="tip" tabindex="0" role="note" data-tip="auto: colours stretch to the largest value in this request, best for seeing the pattern. absolute: a fixed scale, so two runs (before and after an intervention) can be compared by eye.">?</span>
         <select id="norm-scale">
           <option value="auto">auto</option>
           <option value="fixed">absolute</option>
@@ -62,7 +69,10 @@
   <div class="stack">
     <section class="panel">
       <div class="row">
-        <strong>cell detail</strong>
+        <strong>cell detail</strong><span class="tip" tabindex="0" role="note" data-tip="Click a cell in the token flow to pin it here.
+• Lens candidates: what the model would say if it stopped at this layer, with probabilities.
+• Routed experts: which experts handled this token here, and how strongly; &#x27;ablate&#x27; switches one off.
+• Activation: fetches the actual numbers at a site of this cell.">?</span>
         <span id="cell-title" class="muted">nothing selected</span>
       </div>
       <div id="cell-detail" class="detail">
@@ -71,7 +81,7 @@
     </section>
     <section class="panel">
       <div class="row">
-        <strong>experts</strong>
+        <strong>experts</strong><span class="tip" tabindex="0" role="note" data-tip="Rows are layers, columns are experts. Brighter means more tokens of this request were routed to that expert. Click a cell to switch that expert off (ablate), then Generate again to see what changes. Click it again to bring it back.">?</span>
         <span class="muted">routings in the current request; click a cell to ablate that expert</span>
       </div>
       <div class="canvas-wrap small" id="experts-wrap">
@@ -84,14 +94,16 @@
   <div class="grid-2">
     <section class="panel">
       <div class="row">
-        <strong>interventions</strong>
+        <strong>interventions</strong><span class="tip" tabindex="0" role="note" data-tip="Changes made to the model while it runs, with no restart. Add one, press Generate again and compare. They stay on until removed; &#x27;clear all&#x27; gives the original model back.
+
+Layer numbers match the row labels of the token flow. Sites: resid_pre is the state entering the layer, attn_out is what attention adds, mlp_out is what the MLP or experts add.">?</span>
         <button id="clear-interventions" class="ghost">clear all</button>
       </div>
       <ul id="intervention-list" class="list"></ul>
 
       <div class="forms">
         <form id="form-scale-sublayer">
-          <span class="form-title">scale sublayer</span>
+          <span class="form-title">scale sublayer <span class="tip" tabindex="0" role="note" data-tip="Multiply everything one layer&#x27;s attention (attn_out) or MLP (mlp_out) writes. 0 removes it, 1 leaves it alone, 2 doubles it. Try 0 on a late layer&#x27;s mlp_out and see what that layer was contributing.">?</span></span>
           <select data-layers id="ss-layer" aria-label="layer"></select>
           <select id="ss-site" aria-label="site">
             <option value="attn_out">attn_out</option>
@@ -102,7 +114,7 @@
         </form>
 
         <form id="form-scale-dim">
-          <span class="form-title">scale dim</span>
+          <span class="form-title">scale dim <span class="tip" tabindex="0" role="note" data-tip="Multiply one single dimension of the state at one layer: first box is the dimension number (0 up to the model&#x27;s width minus 1), second the factor. 0 knocks that one number out. Useful when a read activation shows one dimension standing out.">?</span></span>
           <select data-layers id="sd-layer" aria-label="layer"></select>
           <select id="sd-site" aria-label="site">
             <option value="resid_pre">resid_pre</option>
@@ -115,7 +127,7 @@
         </form>
 
         <form id="form-steer">
-          <span class="form-title">steer towards token</span>
+          <span class="form-title">steer towards token <span class="tip" tabindex="0" role="note" data-tip="Push the state towards a word at one layer: adds scale times that word&#x27;s output direction. The word must be a single token, usually with a leading space (&#x27; London&#x27;). Good first try: a layer about five from the end, scale 8 to 16 (small models may need up to 60). Too much and the model just repeats the word.">?</span></span>
           <select data-layers id="st-layer" aria-label="layer"></select>
           <select id="st-site" aria-label="site">
             <option value="resid_pre">resid_pre</option>
@@ -128,7 +140,7 @@
         </form>
 
         <form id="form-loop">
-          <span class="form-title">loop passes</span>
+          <span class="form-title">loop passes <span class="tip" tabindex="0" role="note" data-tip="This model runs its core layers three times. Pick 1 or 2 to run fewer passes and see how much each pass matters. A model without a loop refuses this.">?</span></span>
           <select id="loop-passes" aria-label="passes">
             <option value="1">1</option>
             <option value="2">2</option>
@@ -140,12 +152,12 @@
     </section>
 
     <section class="panel">
-      <div class="row"><strong>kernels</strong></div>
+      <div class="row"><strong>kernels</strong><span class="tip" tabindex="0" role="note" data-tip="The compute routines the engine is running, each replaceable while it serves. &#x27;builtin&#x27; is the original. Other entries come from files in the folder the server was started with (--kernel-dir, named slot.variant.cu). Pick one and the next token uses it.">?</span></div>
       <table class="table" id="kernel-table">
         <thead><tr><th>op</th><th>implementation</th></tr></thead>
         <tbody></tbody>
       </table>
-      <div class="row spaced"><strong>weights</strong><span id="tensor-stats" class="muted"></span></div>
+      <div class="row spaced"><strong>weights</strong><span class="tip" tabindex="0" role="note" data-tip="Every tensor in the checkpoint as it is stored: name, shape, number format and size. Click a row for its statistics.">?</span><span id="tensor-stats" class="muted"></span></div>
       <div class="scroll">
         <table class="table" id="tensor-table">
           <thead><tr><th>name</th><th>shape</th><th>format</th><th class="right">bytes</th></tr></thead>
@@ -156,6 +168,7 @@
   </div>
 </main>
 
+<div id="tip-box" class="tip-box" hidden></div>
 <script src="/app.js"></script>
 </body>
 </html>

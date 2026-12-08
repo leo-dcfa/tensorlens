@@ -339,7 +339,18 @@ scenes.snapshot = async (browser) => {
     await browser.send('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
   }
   await sleep(800);
-  const shot = await browser.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+  if (process.env.TIP) {
+    // Point at the nth quick tip, to see its box.
+    const at = await browser.run(`(() => {
+      const tip = document.querySelectorAll('.tip')[${Number(process.env.TIP)}];
+      tip.scrollIntoView({ block: 'center' });
+      const box = tip.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    })()`);
+    await browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
+    await sleep(300);
+  }
+  const shot = await browser.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: !process.env.TIP });
   const { writeFileSync } = await import('node:fs');
   writeFileSync(process.env.SNAPSHOT || 'snapshot.png', Buffer.from(shot.data, 'base64'));
 };

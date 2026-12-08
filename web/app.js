@@ -1103,6 +1103,14 @@
       }
       label.append(select);
       dom.modelSettings.append(label);
+      if (setting.name === 'reasoning_effort') {
+        const tip = node('span', 'tip', '?');
+        tip.tabIndex = 0;
+        tip.dataset.tip =
+          'How much the model reasons before it answers. Low levels answer quickly, high levels think longer first. ' +
+          'Ask the same question at two levels and compare the thinking tokens in the token flow.';
+        dom.modelSettings.append(tip);
+      }
     }
     dom.modelSettings.hidden = dom.rawMode.checked;
   }
@@ -1379,6 +1387,8 @@
       dom.modelSelect.append(entry);
     }
     dom.modelSelect.hidden = models.length < 2;
+    const modelTip = byId('model-tip');
+    if (modelTip) modelTip.hidden = models.length < 2;
   }
 
   async function switchModel() {
@@ -1400,8 +1410,55 @@
     }
   }
 
+  // Quick tips: every "?" carries its text in data-tip. One floating box shows it on hover, on keyboard
+  // focus and on a tap, kept inside the window.
+  function wireTips() {
+    const box = byId('tip-box');
+    if (!box || !document.addEventListener) return;
+    let shown = null;
+    function show(tip) {
+      shown = tip;
+      box.textContent = tip.dataset.tip;
+      box.hidden = false;
+      const at = tip.getBoundingClientRect();
+      const size = box.getBoundingClientRect();
+      const left = Math.max(8, Math.min(at.left, window.innerWidth - size.width - 8));
+      const below = at.bottom + 8;
+      const top = below + size.height > window.innerHeight - 8 ? Math.max(8, at.top - size.height - 8) : below;
+      box.style.left = left + 'px';
+      box.style.top = top + 'px';
+    }
+    function hide() {
+      shown = null;
+      box.hidden = true;
+    }
+    function tipOf(event) {
+      const target = event.target;
+      return target && target.closest ? target.closest('.tip') : null;
+    }
+    document.addEventListener('mouseover', function (event) {
+      const tip = tipOf(event);
+      if (tip) show(tip);
+      else if (shown) hide();
+    });
+    document.addEventListener('focusin', function (event) {
+      const tip = tipOf(event);
+      if (tip) show(tip);
+    });
+    document.addEventListener('focusout', hide);
+    document.addEventListener('click', function (event) {
+      const tip = tipOf(event);
+      if (!tip) return hide();
+      // A tip inside a label must not toggle the label's control.
+      event.preventDefault();
+      show(tip);
+    });
+    window.addEventListener('scroll', hide, true);
+  }
+
   async function init() {
     wire();
+    wireTips();
     loadModels();
     try {
       state.info = await apiJson('/lens/info');
