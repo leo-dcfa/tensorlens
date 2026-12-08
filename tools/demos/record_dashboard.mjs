@@ -356,15 +356,15 @@ scenes.views = async (browser) => {
     await point('#stream-canvas', at.x, at.y, false);
     await sleep(1500);
   }
-  await recording.caption('The neurons, grouped by layer: the strongest neurons of every layer visit for that token.');
+  await recording.caption('The neurons: each column is one neuron, each row a layer visit, for that token.');
   await browser.run(hide('#stream-panel', true));
   await browser.run(hide('#neuron-panel', false));
   await sleep(3200);
   await recording.caption('Click a neuron to follow it through all 48 visits. It can be ablated, doubled or flipped.');
-  await point('#neuron-canvas', 215 + 7, 6 * 17 + 10, true);
+  await point('#neuron-canvas', 215 + 7 * 14 + 7, 18 + 6 * 17 + 10, true);
   await sleep(4200);
   await recording.caption('Click a layer name to ablate that whole layer.');
-  await point('#neuron-canvas', 60, 20 * 17 + 10, true);
+  await point('#neuron-canvas', 60, 18 + 20 * 17 + 10, true);
   await sleep(2600);
   await recording.caption('Or look at one layer: every dimension of its activation is a circle.');
   await browser.run(set('neuron-order', 'strength'));
@@ -401,6 +401,16 @@ scenes.snapshot = async (browser) => {
     })()`);
     await browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
     await sleep(300);
+  }
+  if (process.env.NEURON) {
+    // Follow one neuron of the layer grid: column NEURON, in the fourth row.
+    await browser.run(`(() => {
+      const target = document.getElementById('neuron-canvas');
+      const box = target.getBoundingClientRect();
+      const at = { clientX: box.left + 215 + ${Number(process.env.NEURON)} * 14 + 7, clientY: box.top + 18 + 3 * 17 + 10, bubbles: true };
+      target.dispatchEvent(new MouseEvent('click', at));
+    })()`);
+    await sleep(3500);
   }
   const shot = await browser.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: !process.env.TIP });
   const { writeFileSync } = await import('node:fs');

@@ -49,7 +49,7 @@
     seriesPoints: [],
     /// The grouped view: one row per visit, its strongest neurons. [{visit, info, dims, values}]
     layers: null,
-    layerGeom: { gutter: 215, cell: 14, row: 17, scale: 1 },
+    layerGeom: { gutter: 215, cell: 14, row: 17, top: 18, scale: 1 },
   };
 
   // -------------------------------------------------------------------------------------------
@@ -561,7 +561,7 @@
   function drawNeurons() {
     const values = V.neuron.values;
     if (!values) return;
-    const width = Math.max(320, el.neuronWrap.clientWidth - 2);
+    const width = Math.max(320, el.neuronWrap.clientWidth - 18);
     const cell = Math.max(5, Math.min(26, Math.floor(Math.sqrt((width * 470) / values.length))));
     const cols = Math.max(1, Math.floor(width / cell));
     const rows = Math.ceil(values.length / cols);
@@ -608,8 +608,8 @@
     const site = el.neuronSite.value;
     const column = S.columns[selected.position];
     const count = column.visits.length;
-    const width = Math.max(320, el.neuronWrap.clientWidth - 2);
-    const keep = Math.max(8, Math.floor((width - V.layerGeom.gutter) / V.layerGeom.cell));
+    const width = Math.max(320, el.neuronWrap.clientWidth - 18);
+    const keep = Math.max(8, Math.floor((width - V.layerGeom.gutter - 4) / V.layerGeom.cell));
     const rows = new Array(count).fill(null);
     for (let start = 0; start < count; start += 6) {
       el.neuronTitle.textContent = 'reading layer ' + start + ' of ' + count + '…';
@@ -617,41 +617,66 @@
       for (let visit = start; visit < Math.min(count, start + 6); visit += 1) {
         batch.push(
           vector(selected.position, visit, site).then(function (values) {
-            const dims = Array.from(values.keys())
-              .sort(function (a, b) {
-                return Math.abs(values[b]) - Math.abs(values[a]);
-              })
-              .slice(0, keep);
-            rows[visit] = { visit: visit, info: app.visitInfo(column, visit), dims: dims, values: values };
+            rows[visit] = { visit: visit, info: app.visitInfo(column, visit), dims: [], values: values };
           }, function () {})
         );
       }
       await Promise.all(batch);
       if (token !== V.neuron.token) return;
     }
-    // One scale for every row, set by the layers' fifth-strongest neurons, so rows can be compared.
-    let scale = 0;
-    for (const row of rows) {
-      if (row && row.dims.length > 4) scale = Math.max(scale, Math.abs(row.values[row.dims[4]]));
+    // A column is the same neuron in every row. The neurons shown are the ones that get strongest anywhere
+    // on the way, strongest on the left; the one being followed is always among them.
+    const read = rows.filter(Boolean);
+    if (!read.length) return;
+    const peak = new Float32Array(read[0].values.length);
+    for (const row of read) {
+      for (let dim = 0; dim < peak.length; dim += 1) {
+        const size = Math.abs(row.values[dim]);
+        if (size > peak[dim]) peak[dim] = size;
+      }
     }
-    V.layerGeom.scale = scale || 1;
+    const dims = Array.from(peak.keys())
+      .sort(function (a, b) {
+        return peak[b] - peak[a];
+      })
+      .slice(0, keep);
+    const followed = V.neuron.dim;
+    if (followed !== null && followed < peak.length && dims.indexOf(followed) < 0) dims[dims.length - 1] = followed;
+    for (const row of read) row.dims = dims;
+    // A few giant neurons must not turn every other circle into a speck: the scale is set a tenth of the
+    // way down the list, and anything above it is drawn full size.
+    V.layerGeom.scale = peak[dims[Math.floor(dims.length / 10)]] || 1;
     V.layers = rows;
     el.neuronTitle.textContent =
-      'token ' + JSON.stringify(column.token.text) + ' · the ' + keep +
-      ' strongest neurons of every layer visit · click a neuron to follow it, a layer name to ablate that layer';
+      'token ' + JSON.stringify(column.token.text) + ' · each column is one neuron, each row a layer: the ' +
+      dims.length + ' neurons that get strongest on the way · click one to follow it, a layer name to ablate the layer';
   }
 
   function drawLayers() {
     const rows = V.layers;
     if (!rows) return;
     const geom = V.layerGeom;
-    const width = Math.max(320, el.neuronWrap.clientWidth - 2);
-    const ctx = sized(el.neuronCanvas, width, rows.length * geom.row + 4);
+    const width = Math.max(320, el.neuronWrap.clientWidth - 18);
+    const ctx = sized(el.neuronCanvas, width, geom.top + rows.length * geom.row + 4);
     const site = el.neuronSite.value;
+    // The followed neuron: its whole column, named at the top.
+    const shown = rows.find(Boolean);
+    const column = shown && V.neuron.dim !== null ? shown.dims.indexOf(V.neuron.dim) : -1;
+    if (column >= 0) {
+      const x = geom.gutter + column * geom.cell;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+      ctx.fillRect(x, geom.top - 2, geom.cell, rows.length * geom.row + 4);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '11px ui-monospace, Menlo, monospace';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = x > width - 120 ? 'right' : 'left';
+      ctx.fillText('neuron ' + V.neuron.dim, x > width - 120 ? x + geom.cell : x, geom.top / 2);
+      ctx.textAlign = 'left';
+    }
     ctx.textBaseline = 'middle';
     ctx.font = '11px ui-monospace, Menlo, monospace';
     rows.forEach(function (row, index) {
-      const y = index * geom.row + geom.row / 2 + 2;
+      const y = geom.top + index * geom.row + geom.row / 2 + 2;
       if (!row) return;
       const layer = row.info ? row.info.layer : null;
       const here = S.selected && S.selected.visit === row.visit;
@@ -677,8 +702,8 @@
         ctx.fill();
         ctx.globalAlpha = 1;
         const gone = layer !== null && neuronAblations(layer, site, dim).length > 0;
-        if (dim === V.neuron.dim || gone) {
-          ctx.strokeStyle = gone ? '#ef4444' : '#ffffff';
+        if (gone) {
+          ctx.strokeStyle = '#ef4444';
           ctx.lineWidth = 1.5;
           ctx.beginPath();
           ctx.arc(x, y, geom.cell / 2 - 0.5, 0, Math.PI * 2);
@@ -693,7 +718,7 @@
     if (!V.layers) return null;
     const at = pointer(el.neuronCanvas, event);
     const geom = V.layerGeom;
-    const row = V.layers[Math.floor((at.y - 2) / geom.row)];
+    const row = V.layers[Math.floor((at.y - geom.top - 2) / geom.row)];
     if (!row) return null;
     if (at.x < geom.gutter) return { row: row, dim: null };
     const dim = row.dims[Math.floor((at.x - geom.gutter) / geom.cell)];
@@ -790,7 +815,7 @@
     const selected = S.selected;
     if (!series || !selected) return;
     const column = S.columns[selected.position];
-    const width = Math.max(320, el.neuronWrap.clientWidth - 2);
+    const width = Math.max(320, el.neuronWrap.clientWidth - 18);
     const height = 190;
     const ctx = sized(el.seriesCanvas, width, height);
     const left = 54;
