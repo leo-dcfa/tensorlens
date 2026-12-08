@@ -6,11 +6,9 @@
   'use strict';
 
   const app = window.tensorlens;
-  const tabs = document.getElementById('view-tabs');
-  if (!app || !tabs || !app.apiJson) return;
+  if (!app || !app.apiJson || !document.getElementById('stream-canvas')) return;
 
   const S = app.state;
-  const VIEW_STORAGE = 'tensorlens.view';
   const TEAL = '#5eead4';
   const VIOLET = '#a78bfa';
   const AMBER = '#f5c542';
@@ -19,9 +17,9 @@
 
   const el = {
     flowWrap: document.getElementById('flow-wrap'),
-    gridOnly: document.querySelectorAll('.grid-only'),
     stream: document.getElementById('view-stream'),
     streamTokens: document.getElementById('stream-tokens'),
+    streamTitle: document.getElementById('stream-title'),
     streamWrap: document.getElementById('stream-wrap'),
     streamCanvas: document.getElementById('stream-canvas'),
     neurons: document.getElementById('view-neurons'),
@@ -39,9 +37,8 @@
   };
 
   const V = {
-    view: 'grid',
-    /// The token the stream shows; null follows the newest one.
-    streamPos: null,
+    /// While a request runs, everything follows the newest token.
+    following: false,
     streamNodes: [],
     streamHover: null,
     frame: 0,
@@ -114,45 +111,34 @@
   }
 
   // -------------------------------------------------------------------------------------------
-  // Switching views
-  // -------------------------------------------------------------------------------------------
-
-  function setView(view) {
-    V.view = view;
-    try {
-      window.localStorage.setItem(VIEW_STORAGE, view);
-    } catch (error) {
-      // Private windows may refuse storage; the view still switches.
-    }
-    for (const button of tabs.querySelectorAll('button')) {
-      button.classList.toggle('on', button.dataset.view === view);
-    }
-    el.flowWrap.hidden = view !== 'grid';
-    for (const item of el.gridOnly) item.hidden = view !== 'grid';
-    el.stream.hidden = view !== 'stream';
-    el.neurons.hidden = view !== 'neurons';
-    hideTip();
-    if (view === 'grid') app.redraw();
-    if (view === 'stream') {
-      renderChips(true);
-      startStream();
-    }
-    if (view === 'neurons') loadNeurons();
-  }
-
-  // -------------------------------------------------------------------------------------------
   // The stream: one token, left to right through the visits
   // -------------------------------------------------------------------------------------------
 
   function streamPosition() {
-    if (V.streamPos !== null && S.columns[V.streamPos] && S.columns[V.streamPos].visits.length) return V.streamPos;
+    const pinned = S.selected ? S.columns[S.selected.position] : null;
+    if (!V.following && pinned && pinned.visits && pinned.visits.length) return S.selected.position;
     return lastTraced();
   }
 
+  /// Pin a token (and a layer visit: the one already pinned, else the last). One pin drives the grid's
+  /// selection, the stream and the neurons.
+  function pin(position, visit) {
+    const column = S.columns[position];
+    if (!column || !column.visits || !column.visits.length) return;
+    let at = visit;
+    if (at === null) at = S.selected ? S.selected.visit : column.visits.length - 1;
+    V.following = false;
+    app.selectCell(position, Math.min(at, column.visits.length - 1));
+  }
+
   function renderChips(force) {
-    if (!force && V.chips === S.columns.length) return;
-    V.chips = S.columns.length;
     const chosen = streamPosition();
+    if (!force && V.chips === S.columns.length + ':' + chosen) return;
+    V.chips = S.columns.length + ':' + chosen;
+    const column = chosen === null ? null : S.columns[chosen];
+    el.streamTitle.textContent = column
+      ? 'token ' + JSON.stringify(column.token.text) + ' · position ' + chosen + (V.following ? ' · following the newest token' : '')
+      : '';
     el.streamTokens.textContent = '';
     S.columns.forEach(function (column, position) {
       if (!column || !column.visits || !column.visits.length) return;
@@ -162,13 +148,12 @@
       chip.textContent = app.displayToken(column.token) || '∅';
       chip.title = 'position ' + position;
       chip.addEventListener('click', function () {
-        V.streamPos = position;
-        renderChips(true);
+        pin(position, null);
       });
       el.streamTokens.append(chip);
     });
     const on = el.streamTokens.querySelector('.on');
-    if (on && on.scrollIntoView && V.streamPos === null) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (on && V.following) el.streamTokens.scrollLeft = on.offsetLeft - el.streamTokens.clientWidth + on.offsetWidth + 40;
   }
 
   function curve(from, bend, to, u) {
@@ -379,9 +364,12 @@
     if (V.frame) return;
     const tick = function (now) {
       V.frame = 0;
-      if (V.view !== 'stream') return;
-      renderChips(false);
-      drawStream(now);
+      // Nothing to animate while the panel is scrolled out of sight.
+      const box = el.streamWrap.getBoundingClientRect();
+      if (box.bottom > 0 && box.top < window.innerHeight && !document.hidden) {
+        renderChips(false);
+        drawStream(now);
+      }
       V.frame = window.requestAnimationFrame(tick);
     };
     V.frame = window.requestAnimationFrame(tick);
@@ -519,7 +507,7 @@
   async function loadNeurons() {
     const selected = S.selected;
     if (!selected || !app.traceAt(selected.position, selected.visit)) {
-      neuronMessage('Pick a cell in the grid, or a circle in the stream, to see its neurons.');
+      neuronMessage('Generate something: the neurons of its last token appear here.');
       return;
     }
     const site = el.neuronSite.value;
@@ -878,12 +866,6 @@
   // Wiring
   // -------------------------------------------------------------------------------------------
 
-  for (const button of tabs.querySelectorAll('button')) {
-    button.addEventListener('click', function () {
-      setView(button.dataset.view);
-    });
-  }
-
   el.streamCanvas.addEventListener('mousemove', function (event) {
     const item = streamNodeAt(event);
     V.streamHover = item;
@@ -908,8 +890,7 @@
       return;
     }
     el.neuronSite.value = item.kind === 'attn' ? 'attn_out' : item.kind === 'mlp' ? 'mlp_out' : 'resid_pre';
-    V.streamPos = position;
-    app.selectCell(position, item.visit);
+    pin(position, item.visit);
   });
 
   el.neuronCanvas.addEventListener('mousemove', function (event) {
@@ -973,10 +954,8 @@
   });
 
   window.addEventListener('resize', function () {
-    if (V.view === 'neurons') {
-      drawNeuronView();
-      drawSeries();
-    }
+    drawNeuronView();
+    drawSeries();
   });
 
   /// app.js tells us when something changed: a new request, a new token, another cell selected.
@@ -984,28 +963,32 @@
     update: function (kind) {
       if (kind === 'reset') {
         V.vectors.clear();
-        V.streamPos = null;
-        V.chips = -1;
+        V.following = true;
+        V.chips = '';
         V.neuron.series = null;
-        if (V.view === 'neurons') neuronMessage('Generating…');
+        neuronMessage('Generating…');
       }
-      if ((kind === 'select' || kind === 'done') && V.view === 'neurons') loadNeurons();
-      if (kind === 'interventions' && V.view === 'neurons') {
+      if (kind === 'done') {
+        V.following = false;
+        // Nothing has to be chosen: without a pin (or with one this request did not reach), take the last
+        // token at its last layer.
+        const pinned = S.selected ? app.traceAt(S.selected.position, S.selected.visit) : null;
+        const last = lastTraced();
+        if (!pinned && last !== null) return app.selectCell(last, S.columns[last].visits.length - 1);
+        loadNeurons();
+      }
+      if (kind === 'select') {
+        V.chips = '';
+        loadNeurons();
+      }
+      if (kind === 'interventions') {
         renderLayerButton();
         drawNeuronView();
         if (V.neuron.series && V.neuron.dim !== null) loadSeries();
       }
     },
-    view: function () {
-      return V.view;
-    },
   };
 
-  let stored = null;
-  try {
-    stored = window.localStorage.getItem(VIEW_STORAGE);
-  } catch (error) {
-    stored = null;
-  }
-  setView(stored === 'stream' || stored === 'neurons' ? stored : 'grid');
+  startStream();
+  loadNeurons();
 })();

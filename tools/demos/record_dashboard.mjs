@@ -324,10 +324,12 @@ const scenes = {
 // The other two views of one request: the stream, then the neurons of one cell and one neuron followed.
 scenes.views = async (browser) => {
   await open(browser);
-  await browser.run(`window.localStorage.removeItem('tensorlens.view')`);
+  await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
   await browser.run(set('max-tokens', '20'));
   await browser.run(set('prompt', 'What is the capital of France?'));
-  const view = (name) => browser.run(`document.querySelector('#view-tabs [data-view="${name}"]').click()`);
+  // The grid has its own recording; without it the stream sits right under the prompt.
+  await browser.run(hide('main > section.panel:nth-of-type(2)', true));
+  await browser.run(hide('#neuron-panel', true));
   // Events are made in the page: a real pointer event sent while a frame is being captured can land elsewhere.
   const point = (selector, x, y, click) => browser.run(`(() => {
     const target = document.querySelector(${JSON.stringify(selector)});
@@ -336,16 +338,13 @@ scenes.views = async (browser) => {
     target.dispatchEvent(new MouseEvent('mousemove', at));
     if (${click}) target.dispatchEvent(new MouseEvent('click', at));
   })()`);
-  await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
-  await view('stream');
   const recording = new Recording(browser, 'views');
-  await recording.region('.panel', '#view-stream', 600);
-  await recording.caption('The stream view: one token flowing through the layers. Attention above, experts below.');
+  await recording.region('.panel', '#stream-panel', 520);
+  await recording.caption('The stream: one token flowing through the layers. Attention above, experts below.');
   recording.start();
   await generate(browser);
   await sleep(3200);
   await recording.caption('Circles grow where a layer writes more. The stream lights up once the answer is decided.');
-  // The stream node of a late visit, then one in the middle.
   const node = (visit) => browser.run(`(() => {
     const canvas = document.getElementById('stream-canvas');
     const count = window.tensorlens.state.columns.filter(Boolean).pop().visits.length;
@@ -357,22 +356,19 @@ scenes.views = async (browser) => {
     await point('#stream-canvas', at.x, at.y, false);
     await sleep(1500);
   }
-  const at = await node(17);
-  await point('#stream-canvas', at.x, at.y, true);
-  await sleep(600);
-  await recording.caption('The neurons view: every dimension of that activation is a circle.');
-  await view('neurons');
+  await recording.caption('The neurons, grouped by layer: the strongest neurons of every layer visit for that token.');
+  await browser.run(hide('#stream-panel', true));
+  await browser.run(hide('#neuron-panel', false));
+  await sleep(3200);
+  await recording.caption('Click a neuron to follow it through all 48 visits. It can be ablated, doubled or flipped.');
+  await point('#neuron-canvas', 215 + 7, 6 * 17 + 10, true);
+  await sleep(4200);
+  await recording.caption('Click a layer name to ablate that whole layer.');
+  await point('#neuron-canvas', 60, 20 * 17 + 10, true);
   await sleep(2600);
-  await recording.caption('Click a neuron to follow it through all 48 layer visits.');
+  await recording.caption('Or look at one layer: every dimension of its activation is a circle.');
   await browser.run(set('neuron-order', 'strength'));
-  await sleep(1200);
-  await point('#neuron-canvas', 14, 14, true);
-  await sleep(3600);
-  await recording.caption('Grouped by layer: the strongest neurons of every visit. Click a layer name to ablate that layer.');
-  await browser.run(set('neuron-order', 'layers'));
-  await sleep(3400);
-  await point('#neuron-canvas', 60, 17 * 20 + 10, true);
-  await sleep(2600);
+  await sleep(3000);
   await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
   await recording.finish(1000);
 };
@@ -395,21 +391,6 @@ scenes.snapshot = async (browser) => {
     await browser.send('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
   }
   await sleep(800);
-  if (process.env.VIEW) {
-    // Another view of the same request; for the neurons, follow one neuron too.
-    await browser.run(`document.querySelector('#view-tabs [data-view="${process.env.VIEW}"]').click()`);
-    await sleep(1500);
-    if (process.env.VIEW === 'neurons') {
-      const at = await browser.run(`(() => {
-        const box = document.getElementById('neuron-canvas').getBoundingClientRect();
-        return { x: box.left + 200, y: box.top + 60 };
-      })()`);
-      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
-        await browser.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
-      }
-      await sleep(4000);
-    }
-  }
   if (process.env.TIP) {
     // Point at the nth quick tip, to see its box.
     const at = await browser.run(`(() => {

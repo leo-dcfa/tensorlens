@@ -26,9 +26,9 @@ times, take it all back. No restart, same weights.
 
 ![interventions](docs/interventions.gif)
 
-**More than one way to look.** The stream view follows one token through the layers as circles the data flows
-through; the neurons view shows every dimension of one activation, and follows a neuron you click across all
-the visits. Group the neurons by layer, and ablate a neuron or a whole layer with a click.
+**More than one way to look.** Under the grid, the stream follows one token through the layers as circles the
+data flows through, and the neurons panel shows the strongest neurons of every layer for that token. Click a
+neuron to follow it across all the visits; ablate a neuron or a whole layer with a click.
 
 ![the stream and the neurons](docs/views.gif)
 

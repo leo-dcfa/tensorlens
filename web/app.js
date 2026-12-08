@@ -60,7 +60,6 @@
     expertTooltip: byId('expert-tooltip'),
     modelName: byId('model-name'),
     conn: byId('conn'),
-    keyButton: byId('key-button'),
     interventionList: byId('intervention-list'),
     clearInterventions: byId('clear-interventions'),
     kernelTable: byId('kernel-table'),
@@ -108,7 +107,6 @@
   function requestKey() {
     if (state.keyPrompted) return;
     state.keyPrompted = true;
-    dom.keyButton.hidden = false;
     const entered = cleanKey(window.prompt('This tensorlens server needs an API key:'));
     if (entered) {
       window.localStorage.setItem(KEY_STORAGE, entered);
@@ -753,13 +751,13 @@
         'muted',
         'token ' +
           JSON.stringify(column.token.text) +
-          ' · resid ' +
+          ' · size of the state entering this layer ' +
           fmt(trace.resid_norm) +
-          ' · attn ' +
+          ' · attention added ' +
           fmt(trace.attn_norm) +
-          ' · mlp ' +
+          ' · MLP added ' +
           fmt(trace.mlp_norm) +
-          (trace.intervened ? ' · intervened' : '')
+          (trace.intervened ? ' · an intervention changed this cell' : '')
       )
     );
 
@@ -1260,17 +1258,6 @@
       state.fullRedraw = true;
       scheduleDraw();
     });
-    dom.keyButton.hidden = !apiKey;
-    dom.keyButton.addEventListener('click', function () {
-      const entered = cleanKey(
-        window.prompt('API key for this tensorlens server (stored in this browser):', apiKey)
-      );
-      if (entered) {
-        window.localStorage.setItem(KEY_STORAGE, entered);
-        window.location.reload();
-      }
-    });
-
     dom.flow.addEventListener('mousemove', function (event) {
       const cell = cellAt(event);
       if (!cell) {

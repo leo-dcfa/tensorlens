@@ -14,7 +14,6 @@
   <select id="model-select" hidden></select>
   <span id="model-name" class="muted">…</span>
   <span id="conn" class="pill pill-wait">connecting</span>
-  <button id="key-button" class="ghost" hidden>set API key</button>
 </header>
 
 <main>
@@ -36,12 +35,7 @@
   <section class="panel">
     <div class="row controls">
       <strong>token flow</strong>
-      <span id="view-tabs" class="tabs">
-        <button type="button" data-view="grid" title="every token and every layer at once">grid</button>
-        <button type="button" data-view="stream" title="one token flowing through the layers">stream</button>
-        <button type="button" data-view="neurons" title="the neurons of one cell">neurons</button>
-      </span>
-      <label class="grid-only"><span class="tip" tabindex="0" data-tip="What the cell colour shows.
+      <label><span class="tip" tabindex="0" data-tip="What the cell colour shows.
 • residual norm: the size of the state entering the layer.
 • attention norm: how much attention wrote there (information moved in from other tokens).
 • mlp norm: how much the MLP or experts wrote (knowledge being recalled).
@@ -55,29 +49,37 @@
           <option value="intervened">intervened</option>
         </select>
       </label>
-      <label class="grid-only"><span class="tip" tabindex="0" data-tip="auto: colours stretch to the largest value in this request, best for seeing the pattern. absolute: a fixed scale, so two runs (before and after an intervention) can be compared by eye.">scale</span>
+      <label><span class="tip" tabindex="0" data-tip="auto: colours stretch to the largest value in this request, best for seeing the pattern. absolute: a fixed scale, so two runs (before and after an intervention) can be compared by eye.">scale</span>
         <select id="norm-scale">
           <option value="auto">auto</option>
           <option value="fixed">absolute</option>
         </select>
       </label>
-      <span class="muted grid-only">hover a cell for detail, click to pin it</span>
+      <span class="muted">hover a cell for detail, click to pin it</span>
     </div>
     <div id="flow-wrap" class="canvas-wrap">
       <canvas id="flow"></canvas>
       <div id="tooltip" class="tooltip" hidden></div>
     </div>
 
-    <div id="view-stream" hidden>
+  </section>
+
+  <section class="panel" id="stream-panel">
+    <div class="row"><strong>stream</strong><span id="stream-title" class="muted"></span></div>
+    <div id="view-stream">
       <div class="view-hint muted">One token on its way through the model, left to right. The middle line is the
-        stream; each layer reads it, and attention (above) and the MLP (below) write back into it. Bigger circles
-        write more. Pick a token, hover a circle, click it for the detail.</div>
+        stream; attention (above) and the MLP (below) read it and write back into it. Bigger circles write more.
+        Click a token to follow it, a circle to pin that layer.</div>
       <div id="stream-tokens" class="chips"></div>
       <div id="stream-wrap" class="canvas-wrap"><canvas id="stream-canvas"></canvas></div>
     </div>
 
-    <div id="view-neurons" hidden>
+  </section>
+
+  <section class="panel" id="neuron-panel">
+    <div id="view-neurons">
       <div class="row controls">
+        <strong>neurons</strong>
         <label>site
           <select id="neuron-site">
             <option value="resid_pre">resid_pre (the stream entering the layer)</option>
@@ -87,9 +89,9 @@
         </label>
         <label>order
           <select id="neuron-order">
-            <option value="index">by number</option>
-            <option value="strength">strongest first</option>
-            <option value="layers">grouped by layer</option>
+            <option value="layers" selected>grouped by layer</option>
+            <option value="strength">one layer, strongest first</option>
+            <option value="index">one layer, by number</option>
           </select>
         </label>
         <button id="neuron-layer-ablate" type="button" hidden></button>
