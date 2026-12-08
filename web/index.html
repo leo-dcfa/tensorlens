@@ -22,7 +22,7 @@
       <textarea id="prompt" rows="2" spellcheck="false">Explain what a residual stream is, in one sentence.</textarea>
     </div>
     <div class="row controls">
-      <label>max tokens <input id="max-tokens" type="number" min="1" max="512" value="24"></label>
+      <label>max tokens <input id="max-tokens" type="number" min="1" max="512" value="1"></label>
       <label class="check"><input id="raw-mode" type="checkbox"> <span class="tip" tabindex="0" data-tip="Off: your text is wrapped in the model&#x27;s chat format, so it answers you. On: the model simply continues your exact text. Use on for probes like &#x27;The capital of France is&#x27; and when comparing interventions, because nothing else is in the prompt. A model with no chat format is always raw.">raw completion</span></label>
       <span id="model-settings" class="settings"></span>
       <button id="generate" class="primary">Generate</button>

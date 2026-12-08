@@ -1290,7 +1290,7 @@
   async function generate() {
     if (state.generating) return;
     const raw = dom.rawMode.checked;
-    const maxTokens = Math.max(1, Math.min(512, Number(dom.maxTokens.value) || 24));
+    const maxTokens = Math.max(1, Math.min(512, Number(dom.maxTokens.value) || 1));
     const body = raw
       ? { prompt: dom.prompt.value, max_tokens: maxTokens, stream: true }
       : Object.assign(

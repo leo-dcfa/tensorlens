@@ -279,6 +279,8 @@ const scenes = {
     await open(browser);
     await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
     await browser.run(hide('main > .stack', true));
+    await browser.run(hide('#stream-panel', true));
+    await browser.run(hide('#neuron-panel', true));
     await browser.run(set('raw-mode', true));
     await browser.run(set('max-tokens', '14'));
     await browser.run(set('prompt', 'The capital of France is'));
@@ -339,7 +341,9 @@ scenes.views = async (browser) => {
     if (${click}) target.dispatchEvent(new MouseEvent('click', at));
   })()`);
   const recording = new Recording(browser, 'views');
-  await recording.region('.panel', '#stream-panel', 520);
+  await recording.region('.panel', '#stream-panel', 700);
+  // The whole grid of layers is taller than the frame: keep it short so the neuron's chart is in view.
+  await browser.run(`document.getElementById('neuron-wrap').style.maxHeight = '330px'`);
   await recording.caption('The stream: one token flowing through the layers. Attention above, experts below.');
   recording.start();
   await generate(browser);
@@ -364,7 +368,7 @@ scenes.views = async (browser) => {
   await point('#neuron-canvas', 215 + 7 * 14 + 7, 18 + 6 * 17 + 10, true);
   await sleep(4200);
   await recording.caption('Click a layer name to ablate that whole layer.');
-  await point('#neuron-canvas', 60, 18 + 20 * 17 + 10, true);
+  await point('#neuron-canvas', 60, 18 + 8 * 17 + 10, true);
   await sleep(2600);
   await recording.caption('Or look at one layer: every dimension of its activation is a circle.');
   await browser.run(set('neuron-order', 'strength'));
