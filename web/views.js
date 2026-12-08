@@ -128,7 +128,7 @@
     let at = visit;
     if (at === null) at = S.selected ? S.selected.visit : column.visits.length - 1;
     V.following = false;
-    app.selectCell(position, Math.min(at, column.visits.length - 1));
+    app.selectCell(position, Math.min(at, column.visits.length - 1), true);
   }
 
   function renderChips(force) {
@@ -514,7 +514,11 @@
   async function loadNeurons() {
     const selected = S.selected;
     if (!selected || !app.traceAt(selected.position, selected.visit)) {
-      neuronMessage('Generate something: the neurons of its last token appear here.');
+      neuronMessage(
+        lastTraced() === null
+          ? 'Generate something: the neurons of its last token appear here.'
+          : 'Nothing pinned. Click a grid cell, a token or a stream circle to see its neurons.'
+      );
       return;
     }
     const site = el.neuronSite.value;
@@ -732,6 +736,14 @@
     if (at.x < geom.gutter) return { row: row, dim: null };
     const dim = row.dims[Math.floor((at.x - geom.gutter) / geom.cell)];
     return dim === undefined ? null : { row: row, dim: dim };
+  }
+
+  /// Let go of the followed neuron.
+  function unfollow() {
+    V.neuron.dim = null;
+    V.neuron.series = null;
+    el.neuronDetail.hidden = true;
+    drawNeuronView();
   }
 
   function drawNeuronView() {
@@ -957,6 +969,11 @@
         if (hit.row.info) toggleLayer(hit.row.info.layer);
         return;
       }
+      if (hit.row.visit === S.selected.visit) {
+        if (hit.dim === V.neuron.dim) return unfollow();
+        V.neuron.dim = hit.dim;
+        return loadNeurons();
+      }
       V.neuron.dim = hit.dim;
       // Moving to that layer redraws everything and follows the neuron from there.
       app.selectCell(S.selected.position, hit.row.visit);
@@ -964,6 +981,7 @@
     }
     const dim = neuronAt(event);
     if (dim === null) return;
+    if (dim === V.neuron.dim) return unfollow();
     V.neuron.dim = dim;
     drawNeurons();
     loadSeries();

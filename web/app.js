@@ -709,20 +709,155 @@
     dom.tooltip.hidden = true;
   }
 
-  function selectCell(position, visit) {
+  /// Pin a cell. With `toggle`, pinning the cell that is already pinned lets go of it.
+  function selectCell(position, visit, toggle) {
     const before = state.selected;
-    state.selected = { position: position, visit: visit };
+    const same = before && before.position === position && before.visit === visit;
+    state.selected = toggle && same ? null : { position: position, visit: visit };
     if (before) markDirty(before.position);
     markDirty(position);
     renderCellDetail();
     notifyViews('select');
   }
 
+  const LENS_COLOURS = ['#5eead4', '#fb923c', '#a78bfa', '#fbbf24', '#f472b6'];
+
+  /// The logit lens along the whole path of one token: at every layer visit the state is read out through the
+  /// model's own output head, and each line is how likely one token is at that point. The lines are this
+  /// cell's candidates plus the token the model ends on.
+  function lensChart(selected, column, trace) {
+    const count = column.visits.length;
+    const wanted = [];
+    const want = function (candidate) {
+      if (!candidate) return;
+      const known = wanted.some(function (item) {
+        return item.id === candidate.token.id;
+      });
+      if (!known && wanted.length < LENS_COLOURS.length) wanted.push(candidate.token);
+    };
+    // The token the model ends on always gets a line; the rest go to this cell's strongest candidates.
+    const last = traceAt(selected.position, count - 1);
+    (trace.lens || []).slice(0, LENS_COLOURS.length - 1).forEach(want);
+    want(last && last.lens ? last.lens[0] : null);
+    (trace.lens || []).forEach(want);
+    if (!wanted.length || count < 2) return;
+
+    dom.cellDetail.append(node('h3', null, 'logit lens through the layers'));
+    const legend = node('div', 'legend');
+    wanted.forEach(function (token, index) {
+      const item = node('span', 'legend-item', JSON.stringify(token.text));
+      item.style.setProperty('--swatch', LENS_COLOURS[index]);
+      legend.append(item);
+    });
+    dom.cellDetail.append(legend);
+
+    const canvas = node('canvas', 'lens-chart');
+    dom.cellDetail.append(canvas);
+    const width = Math.max(280, dom.cellDetail.clientWidth - 4);
+    const height = 170;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    canvas.style.width = width + 'px';
+    canvas.style.height = height + 'px';
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const left = 38;
+    const right = 8;
+    const top = 8;
+    const bottom = 20;
+    const step = (width - left - right) / count;
+    const xOf = function (visit) {
+      return left + (visit + 0.5) * step;
+    };
+    const yOf = function (prob) {
+      return top + (1 - prob) * (height - top - bottom);
+    };
+    ctx.font = '10px ui-monospace, Menlo, monospace';
+    ctx.fillStyle = '#8b93a7';
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1;
+    for (const mark of [0, 0.5, 1]) {
+      ctx.textAlign = 'right';
+      ctx.fillText(Math.round(mark * 100) + '%', left - 6, yOf(mark) + 3);
+      ctx.beginPath();
+      ctx.moveTo(left, yOf(mark));
+      ctx.lineTo(width - right, yOf(mark));
+      ctx.stroke();
+    }
+    ctx.textAlign = 'center';
+    const every = Math.ceil(count / 12);
+    for (let visit = 0; visit < count; visit += every) {
+      const info = visitInfo(column, visit);
+      ctx.fillText(info ? String(info.layer) : String(visit), xOf(visit), height - 6);
+    }
+    // The pinned layer.
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(xOf(selected.visit) - step / 2, top, step, height - top - bottom);
+
+    const probs = wanted.map(function (token) {
+      const line = [];
+      for (let visit = 0; visit < count; visit += 1) {
+        const at = traceAt(selected.position, visit);
+        const found = at && at.lens
+          ? at.lens.find(function (candidate) {
+              return candidate.token.id === token.id;
+            })
+          : null;
+        // Outside the few candidates kept per visit the probability is not recorded: drawn as 0.
+        line.push(found ? found.prob : 0);
+      }
+      return line;
+    });
+    probs.forEach(function (line, index) {
+      ctx.strokeStyle = LENS_COLOURS[index];
+      ctx.fillStyle = LENS_COLOURS[index];
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      line.forEach(function (prob, visit) {
+        if (visit === 0) ctx.moveTo(xOf(visit), yOf(prob));
+        else ctx.lineTo(xOf(visit), yOf(prob));
+      });
+      ctx.stroke();
+      line.forEach(function (prob, visit) {
+        if (prob <= 0) return;
+        ctx.beginPath();
+        ctx.arc(xOf(visit), yOf(prob), 2, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    });
+
+    const visitAt = function (event) {
+      const x = event.clientX - canvas.getBoundingClientRect().left;
+      const visit = Math.floor((x - left) / step);
+      return visit >= 0 && visit < count ? visit : null;
+    };
+    canvas.addEventListener('mousemove', function (event) {
+      const visit = visitAt(event);
+      if (visit === null) return (canvas.title = '');
+      const info = visitInfo(column, visit);
+      canvas.title =
+        (info ? 'layer ' + info.layer + ' · ' + visitLabel(info) : 'visit ' + visit) +
+        '\n' +
+        wanted
+          .map(function (token, index) {
+            const prob = probs[index][visit];
+            return JSON.stringify(token.text) + ' ' + (prob > 0 ? pct(prob) : 'not among the top candidates');
+          })
+          .join('\n') +
+        '\nclick to pin this layer';
+    });
+    canvas.addEventListener('click', function (event) {
+      const visit = visitAt(event);
+      if (visit !== null && visit !== selected.visit) selectCell(selected.position, visit);
+    });
+  }
+
   function renderCellDetail() {
     const selected = state.selected;
     dom.cellDetail.textContent = '';
     if (!selected) {
-      dom.cellTitle.textContent = 'nothing selected';
+      dom.cellTitle.textContent = 'nothing pinned';
       dom.cellDetail.append(
         node('p', 'muted', 'Click a cell in the token flow to see the lens, the routed experts and the activation.')
       );
@@ -768,6 +903,7 @@
       lens.append(barRow(JSON.stringify(candidate.token.text), candidate.prob, pct(candidate.prob)));
     }
     dom.cellDetail.append(lens);
+    lensChart(selected, column, trace);
 
     dom.cellDetail.append(node('h3', null, 'routed experts'));
     const experts = node('div', 'bars');
@@ -1272,7 +1408,7 @@
     dom.flow.addEventListener('click', function (event) {
       const cell = cellAt(event);
       if (!cell) return;
-      selectCell(cell.column, cell.row);
+      selectCell(cell.column, cell.row, true);
     });
 
     dom.experts.addEventListener('mousemove', function (event) {

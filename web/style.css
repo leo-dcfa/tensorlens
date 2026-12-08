@@ -664,3 +664,27 @@ strong.busy::before {
     animation-duration: 3s;
   }
 }
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 2px 0 6px;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+}
+
+.legend-item::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  margin-right: 6px;
+  vertical-align: middle;
+  background: var(--swatch);
+}
+
+.lens-chart {
+  display: block;
+  cursor: pointer;
+}
