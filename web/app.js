@@ -89,6 +89,7 @@
     ablated: new Set(),
     colour: 'resid',
     generating: false,
+    answer: '',
     controller: null,
     socket: null,
     retry: 0,
@@ -985,6 +986,7 @@
     );
     renderInterventions();
     scheduleExperts();
+    notifyViews('interventions');
   }
 
   function addIntervention(value) {
@@ -1093,6 +1095,25 @@
 
   // The model's own chat settings (thinking effort, say): one select per setting the engine reports. They
   // apply to chat requests only, so they are hidden while "raw completion" is ticked.
+  // The answer as the model wrote it, with its own markers read instead of shown: what follows a thinking
+  // marker is set apart as thinking, what follows a text marker is the reply, the other markers are dropped.
+  function renderAnswer() {
+    const text = state.answer || '';
+    if (text.indexOf('<|') < 0) {
+      dom.answer.textContent = text;
+      return;
+    }
+    dom.answer.textContent = '';
+    let thinking = false;
+    for (const part of text.split(/(<\|[a-z_]+\|>)/)) {
+      if (!part) continue;
+      if (part === '<|content_thinking|>') thinking = true;
+      else if (part === '<|content_text|>') thinking = false;
+      else if (/^<\|[a-z_]+\|>$/.test(part)) continue;
+      else dom.answer.append(node('span', thinking ? 'thinking' : 'reply', part));
+    }
+  }
+
   function renderSettings() {
     if (!dom.modelSettings) return;
     dom.modelSettings.textContent = '';
@@ -1144,7 +1165,8 @@
           },
           chosenSettings()
         );
-    dom.answer.textContent = '';
+    state.answer = '';
+    renderAnswer();
     setStatus('starting…');
     state.controller = new AbortController();
     setBusy(true);
@@ -1178,14 +1200,18 @@
           for (const line of block.split('\n')) {
             if (line.indexOf('data: ') !== 0) continue;
             const delta = readStreamPayload(line.slice(6), raw);
-            if (delta) dom.answer.textContent += delta;
+            if (delta) {
+              state.answer += delta;
+              renderAnswer();
+            }
           }
           boundary = buffer.indexOf('\n\n');
         }
       }
     } catch (error) {
       if (error.name !== 'AbortError' && error.message !== 'unauthorized') {
-        dom.answer.textContent += '\n[' + error.message + ']';
+        state.answer += '\n[' + error.message + ']';
+        renderAnswer();
         setStatus(error.message);
       }
     } finally {
@@ -1484,6 +1510,10 @@
       state.baseVisits = state.liveVisits;
       state.visits = state.liveVisits;
       fillLayerSelects(state.info.num_layers || 24);
+      // Only a looped model has passes to change.
+      byId('form-loop').hidden = !state.visits.some(function (visit) {
+        return visit.stage === 'core';
+      });
       if (state.info.chat === false) {
         // A model with no chat format only continues text.
         dom.rawMode.checked = true;
@@ -1527,6 +1557,10 @@ renderModelName();
     ramp: ramp,
     setStatus: setStatus,
     addIntervention: addIntervention,
+    loadInterventions: loadInterventions,
+    removeIntervention: function (id) {
+      return apiJson('/lens/interventions/' + id, { method: 'DELETE' });
+    },
     toggleAblation: toggleAblation,
     redraw: function () {
       ensureCanvas(true);

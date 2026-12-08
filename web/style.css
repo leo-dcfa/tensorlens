@@ -576,3 +576,31 @@ button.ghost:hover:not(:disabled) {
 .scroll.tall {
   max-height: 300px;
 }
+
+.answer .thinking {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.answer .thinking::before {
+  content: 'thinking  ';
+  font-style: normal;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-dim);
+}
+
+.answer .reply::before {
+  content: '\A';
+  white-space: pre;
+}
+
+.answer .reply:first-child::before {
+  content: '';
+}
+
+button.danger-on {
+  border-color: var(--danger);
+  color: var(--danger);
+}

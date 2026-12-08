@@ -13,7 +13,7 @@ stream, run the loop fewer times) without restarting anything.
 
 ## See it
 
-All four recordings are the real engine serving Inkling 2 Mini on one RTX 5090, at real speed.
+All five recordings are the real engine serving Inkling 2 Mini on one RTX 5090, at real speed.
 
 **Watch tokens go through the model.** Columns are tokens, rows are the 48 layer visits. Colour is the logit
 lens: how much the model, stopped at that visit, already agrees with what it finally said. The answer shows up
@@ -28,7 +28,9 @@ times, take it all back. No restart, same weights.
 
 **More than one way to look.** The stream view follows one token through the layers as circles the data flows
 through; the neurons view shows every dimension of one activation, and follows a neuron you click across all
-the visits, where it can be silenced, doubled or flipped.
+the visits. Group the neurons by layer, and ablate a neuron or a whole layer with a click.
+
+![the stream and the neurons](docs/views.gif)
 
 **Drive it from Python.** Traces and activations come back as numpy arrays ([`python/`](python/README.md)).
 

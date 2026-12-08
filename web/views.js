@@ -28,6 +28,7 @@
     neuronTitle: document.getElementById('neuron-title'),
     neuronSite: document.getElementById('neuron-site'),
     neuronOrder: document.getElementById('neuron-order'),
+    layerAblate: document.getElementById('neuron-layer-ablate'),
     neuronWrap: document.getElementById('neuron-wrap'),
     neuronCanvas: document.getElementById('neuron-canvas'),
     neuronDetail: document.getElementById('neuron-detail'),
@@ -49,6 +50,9 @@
     vectors: new Map(),
     neuron: { key: null, values: null, order: null, cell: 0, cols: 0, scale: 1, dim: null, series: null, token: 0 },
     seriesPoints: [],
+    /// The grouped view: one row per visit, its strongest neurons. [{visit, info, dims, values}]
+    layers: null,
+    layerGeom: { gutter: 215, cell: 14, row: 17, scale: 1 },
   };
 
   // -------------------------------------------------------------------------------------------
@@ -425,6 +429,73 @@
   // The neurons: one activation, every dimension a circle
   // -------------------------------------------------------------------------------------------
 
+  // Ablations are ordinary interventions: a neuron is a dimension scaled by 0 at one layer and site, a layer
+  // is its attention and its MLP both scaled by 0.
+  function neuronAblations(layer, site, dim) {
+    return S.interventions.filter(function (entry) {
+      return entry.kind === 'scale_dim' && entry.layer === layer && entry.site === site && entry.dim === dim &&
+        entry.factor === 0;
+    });
+  }
+
+  function layerAblations(layer) {
+    return S.interventions.filter(function (entry) {
+      return entry.kind === 'scale_sublayer' && entry.layer === layer && entry.factor === 0;
+    });
+  }
+
+  function report(promise, done) {
+    promise
+      .then(function () {
+        app.setStatus(done + ': generate again to see the effect');
+      })
+      .catch(function (error) {
+        app.setStatus(error.message);
+      });
+  }
+
+  async function removeAll(entries) {
+    for (const entry of entries) await app.removeIntervention(entry.id);
+    await app.loadInterventions();
+  }
+
+  function toggleLayer(layer) {
+    const active = layerAblations(layer);
+    if (active.length) return report(removeAll(active), 'layer ' + layer + ' restored');
+    report(
+      app
+        .addIntervention({ kind: 'scale_sublayer', layer: layer, site: 'attn_out', factor: 0 })
+        .then(function () {
+          return app.addIntervention({ kind: 'scale_sublayer', layer: layer, site: 'mlp_out', factor: 0 });
+        }),
+      'layer ' + layer + ' ablated (its attention and its MLP write nothing)'
+    );
+  }
+
+  function toggleNeuron(layer, site, dim) {
+    const active = neuronAblations(layer, site, dim);
+    if (active.length) return report(removeAll(active), 'neuron ' + dim + ' restored at layer ' + layer);
+    report(
+      app.addIntervention({ kind: 'scale_dim', layer: layer, site: site, dim: dim, factor: 0 }),
+      'neuron ' + dim + ' ablated at layer ' + layer
+    );
+  }
+
+  function selectedLayer() {
+    if (!S.selected) return null;
+    const info = app.visitInfo(S.columns[S.selected.position], S.selected.visit);
+    return info ? info.layer : null;
+  }
+
+  function renderLayerButton() {
+    const layer = selectedLayer();
+    el.layerAblate.hidden = layer === null;
+    if (layer === null) return;
+    const off = layerAblations(layer).length > 0;
+    el.layerAblate.textContent = off ? 'restore layer ' + layer : 'ablate layer ' + layer;
+    el.layerAblate.classList.toggle('danger-on', off);
+  }
+
   async function vector(position, visit, site) {
     const key = position + ':' + visit + ':' + site;
     if (V.vectors.has(key)) return V.vectors.get(key);
@@ -441,6 +512,8 @@
     sized(el.neuronCanvas, Math.max(320, el.neuronWrap.clientWidth), 10);
     el.neuronDetail.hidden = true;
     V.neuron.values = null;
+    V.layers = null;
+    renderLayerButton();
   }
 
   async function loadNeurons() {
@@ -474,8 +547,14 @@
     V.neuron.scale = sizes[Math.floor(sizes.length * 0.99)] || 1;
     el.neuronTitle.textContent =
       title + ' · ' + values.length + ' neurons · circle size is strength, teal positive, orange negative';
-    orderNeurons();
-    drawNeurons();
+    renderLayerButton();
+    if (el.neuronOrder.value === 'layers') {
+      await loadLayers(token);
+      if (token !== V.neuron.token) return;
+    } else {
+      orderNeurons();
+    }
+    drawNeuronView();
     if (V.neuron.dim !== null && V.neuron.dim < values.length) loadSeries();
     else el.neuronDetail.hidden = true;
   }
@@ -502,6 +581,17 @@
     V.neuron.cols = cols;
     const ctx = sized(el.neuronCanvas, cols * cell, rows * cell);
     const scale = V.neuron.scale || 1;
+    const layer = selectedLayer();
+    const site = el.neuronSite.value;
+    const ablatedHere = new Set(
+      S.interventions
+        .filter(function (entry) {
+          return entry.kind === 'scale_dim' && entry.layer === layer && entry.site === site && entry.factor === 0;
+        })
+        .map(function (entry) {
+          return entry.dim;
+        })
+    );
     V.neuron.order.forEach(function (dim, slot) {
       const value = values[dim];
       const strength = Math.min(1, Math.abs(value) / scale);
@@ -513,14 +603,118 @@
       ctx.arc(x, y, Math.max(0.8, (cell / 2 - 0.6) * Math.max(0.14, Math.sqrt(strength))), 0, Math.PI * 2);
       ctx.fill();
       ctx.globalAlpha = 1;
-      if (Math.abs(value) > scale * 1.5 || dim === V.neuron.dim) {
-        ctx.strokeStyle = dim === V.neuron.dim ? '#ffffff' : 'rgba(255,255,255,0.45)';
-        ctx.lineWidth = dim === V.neuron.dim ? 2 : 1;
+      const gone = ablatedHere.has(dim);
+      if (Math.abs(value) > scale * 1.5 || dim === V.neuron.dim || gone) {
+        ctx.strokeStyle = gone ? '#ef4444' : dim === V.neuron.dim ? '#ffffff' : 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = dim === V.neuron.dim || gone ? 2 : 1;
         ctx.beginPath();
         ctx.arc(x, y, cell / 2 - 0.5, 0, Math.PI * 2);
         ctx.stroke();
       }
     });
+  }
+
+  /// Every visit's activation for the selected token, each reduced to its strongest neurons.
+  async function loadLayers(token) {
+    const selected = S.selected;
+    const site = el.neuronSite.value;
+    const column = S.columns[selected.position];
+    const count = column.visits.length;
+    const width = Math.max(320, el.neuronWrap.clientWidth - 2);
+    const keep = Math.max(8, Math.floor((width - V.layerGeom.gutter) / V.layerGeom.cell));
+    const rows = new Array(count).fill(null);
+    for (let start = 0; start < count; start += 6) {
+      el.neuronTitle.textContent = 'reading layer ' + start + ' of ' + count + '…';
+      const batch = [];
+      for (let visit = start; visit < Math.min(count, start + 6); visit += 1) {
+        batch.push(
+          vector(selected.position, visit, site).then(function (values) {
+            const dims = Array.from(values.keys())
+              .sort(function (a, b) {
+                return Math.abs(values[b]) - Math.abs(values[a]);
+              })
+              .slice(0, keep);
+            rows[visit] = { visit: visit, info: app.visitInfo(column, visit), dims: dims, values: values };
+          }, function () {})
+        );
+      }
+      await Promise.all(batch);
+      if (token !== V.neuron.token) return;
+    }
+    // One scale for every row, set by the layers' fifth-strongest neurons, so rows can be compared.
+    let scale = 0;
+    for (const row of rows) {
+      if (row && row.dims.length > 4) scale = Math.max(scale, Math.abs(row.values[row.dims[4]]));
+    }
+    V.layerGeom.scale = scale || 1;
+    V.layers = rows;
+    el.neuronTitle.textContent =
+      'token ' + JSON.stringify(column.token.text) + ' · the ' + keep +
+      ' strongest neurons of every layer visit · click a neuron to follow it, a layer name to ablate that layer';
+  }
+
+  function drawLayers() {
+    const rows = V.layers;
+    if (!rows) return;
+    const geom = V.layerGeom;
+    const width = Math.max(320, el.neuronWrap.clientWidth - 2);
+    const ctx = sized(el.neuronCanvas, width, rows.length * geom.row + 4);
+    const site = el.neuronSite.value;
+    ctx.textBaseline = 'middle';
+    ctx.font = '11px ui-monospace, Menlo, monospace';
+    rows.forEach(function (row, index) {
+      const y = index * geom.row + geom.row / 2 + 2;
+      if (!row) return;
+      const layer = row.info ? row.info.layer : null;
+      const here = S.selected && S.selected.visit === row.visit;
+      const off = layer !== null && layerAblations(layer).length > 0;
+      if (here) {
+        ctx.fillStyle = 'rgba(94, 234, 212, 0.10)';
+        ctx.fillRect(0, y - geom.row / 2, width, geom.row);
+      }
+      ctx.fillStyle = off ? '#ef4444' : here ? '#ffffff' : MUTED;
+      ctx.fillText(
+        'layer ' + (layer === null ? '?' : layer) + '  ' + app.visitLabel(row.info) + (off ? '  ablated' : ''),
+        6,
+        y
+      );
+      row.dims.forEach(function (dim, slot) {
+        const value = row.values[dim];
+        const strength = Math.min(1, Math.abs(value) / geom.scale);
+        const x = geom.gutter + slot * geom.cell + geom.cell / 2;
+        ctx.globalAlpha = off ? 0.25 : 0.3 + 0.7 * strength;
+        ctx.fillStyle = value >= 0 ? TEAL : ORANGE;
+        ctx.beginPath();
+        ctx.arc(x, y, Math.max(1, (geom.cell / 2 - 0.8) * Math.max(0.2, Math.sqrt(strength))), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        const gone = layer !== null && neuronAblations(layer, site, dim).length > 0;
+        if (dim === V.neuron.dim || gone) {
+          ctx.strokeStyle = gone ? '#ef4444' : '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(x, y, geom.cell / 2 - 0.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      });
+    });
+  }
+
+  /// What is under the pointer in the grouped view: a layer's name, or one of its neurons.
+  function layerHit(event) {
+    if (!V.layers) return null;
+    const at = pointer(el.neuronCanvas, event);
+    const geom = V.layerGeom;
+    const row = V.layers[Math.floor((at.y - 2) / geom.row)];
+    if (!row) return null;
+    if (at.x < geom.gutter) return { row: row, dim: null };
+    const dim = row.dims[Math.floor((at.x - geom.gutter) / geom.cell)];
+    return dim === undefined ? null : { row: row, dim: dim };
+  }
+
+  function drawNeuronView() {
+    if (el.neuronOrder.value === 'layers') drawLayers();
+    else drawNeurons();
   }
 
   function neuronAt(event) {
@@ -568,25 +762,39 @@
     drawSeries();
     const info = app.visitInfo(column, selected.visit);
     if (!info) return;
-    const act = function (label, factor) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = label;
-      button.addEventListener('click', function () {
-        app
-          .addIntervention({ kind: 'scale_dim', layer: info.layer, site: site, dim: dim, factor: factor })
-          .then(function () {
-            app.setStatus('neuron ' + dim + ' ×' + factor + ' at layer ' + info.layer + ': generate again to see the effect');
-          })
-          .catch(function (error) {
-            app.setStatus(error.message);
-          });
-      });
-      el.seriesActions.append(button);
+    const button = function (label, danger, run) {
+      const made = document.createElement('button');
+      made.type = 'button';
+      made.textContent = label;
+      if (danger) made.className = 'danger-on';
+      made.addEventListener('click', run);
+      el.seriesActions.append(made);
     };
-    act('silence it at layer ' + info.layer, 0);
-    act('double it at layer ' + info.layer, 2);
-    act('flip it at layer ' + info.layer, -1);
+    const gone = neuronAblations(info.layer, site, dim).length > 0;
+    button(gone ? 'restore neuron ' + dim + ' at layer ' + info.layer : 'ablate neuron ' + dim + ' at layer ' + info.layer, gone, function () {
+      toggleNeuron(info.layer, site, dim);
+    });
+    button('ablate it at every layer', false, function () {
+      const layers = Array.from(new Set((column.schedule || S.visits).map(function (visit) {
+        return visit.layer;
+      })));
+      let chain = Promise.resolve();
+      for (const layer of layers) {
+        if (neuronAblations(layer, site, dim).length) continue;
+        chain = chain.then(function () {
+          return app.addIntervention({ kind: 'scale_dim', layer: layer, site: site, dim: dim, factor: 0 });
+        });
+      }
+      report(chain, 'neuron ' + dim + ' ablated at all ' + layers.length + ' layers');
+    });
+    for (const change of [['double it here', 2], ['flip it here', -1]]) {
+      button(change[0], false, function () {
+        report(
+          app.addIntervention({ kind: 'scale_dim', layer: info.layer, site: site, dim: dim, factor: change[1] }),
+          'neuron ' + dim + ' ×' + change[1] + ' at layer ' + info.layer
+        );
+      });
+    }
   }
 
   function drawSeries() {
@@ -705,6 +913,19 @@
   });
 
   el.neuronCanvas.addEventListener('mousemove', function (event) {
+    if (el.neuronOrder.value === 'layers') {
+      const hit = layerHit(event);
+      el.neuronCanvas.style.cursor = hit ? 'pointer' : 'default';
+      if (!hit) return hideTip();
+      const layer = hit.row.info ? hit.row.info.layer : '?';
+      if (hit.dim === null) {
+        const off = hit.row.info && layerAblations(hit.row.info.layer).length > 0;
+        return showTip(event, 'layer ' + layer + ' · visit ' + hit.row.visit + '\nclick to ' +
+          (off ? 'restore this layer' : 'ablate this layer: its attention and its MLP then write nothing'));
+      }
+      return showTip(event, 'layer ' + layer + ' · neuron ' + hit.dim + ' = ' + hit.row.values[hit.dim].toFixed(4) +
+        '\nclick to follow it through the layers');
+    }
     const dim = neuronAt(event);
     el.neuronCanvas.style.cursor = dim === null ? 'default' : 'pointer';
     if (dim === null) hideTip();
@@ -712,18 +933,30 @@
   });
   el.neuronCanvas.addEventListener('mouseleave', hideTip);
   el.neuronCanvas.addEventListener('click', function (event) {
+    if (el.neuronOrder.value === 'layers') {
+      const hit = layerHit(event);
+      if (!hit || !S.selected) return;
+      if (hit.dim === null) {
+        if (hit.row.info) toggleLayer(hit.row.info.layer);
+        return;
+      }
+      V.neuron.dim = hit.dim;
+      // Moving to that layer redraws everything and follows the neuron from there.
+      app.selectCell(S.selected.position, hit.row.visit);
+      return;
+    }
     const dim = neuronAt(event);
     if (dim === null) return;
     V.neuron.dim = dim;
     drawNeurons();
     loadSeries();
   });
-  el.neuronSite.addEventListener('change', loadNeurons);
-  el.neuronOrder.addEventListener('change', function () {
-    if (!V.neuron.values) return;
-    orderNeurons();
-    drawNeurons();
+  el.layerAblate.addEventListener('click', function () {
+    const layer = selectedLayer();
+    if (layer !== null) toggleLayer(layer);
   });
+  el.neuronSite.addEventListener('change', loadNeurons);
+  el.neuronOrder.addEventListener('change', loadNeurons);
 
   el.seriesCanvas.addEventListener('mousemove', function (event) {
     const point = seriesPointAt(event);
@@ -741,7 +974,7 @@
 
   window.addEventListener('resize', function () {
     if (V.view === 'neurons') {
-      drawNeurons();
+      drawNeuronView();
       drawSeries();
     }
   });
@@ -757,6 +990,11 @@
         if (V.view === 'neurons') neuronMessage('Generating…');
       }
       if ((kind === 'select' || kind === 'done') && V.view === 'neurons') loadNeurons();
+      if (kind === 'interventions' && V.view === 'neurons') {
+        renderLayerButton();
+        drawNeuronView();
+        if (V.neuron.series && V.neuron.dim !== null) loadSeries();
+      }
     },
     view: function () {
       return V.view;

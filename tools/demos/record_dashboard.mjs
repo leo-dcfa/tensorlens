@@ -336,6 +336,7 @@ scenes.views = async (browser) => {
     target.dispatchEvent(new MouseEvent('mousemove', at));
     if (${click}) target.dispatchEvent(new MouseEvent('click', at));
   })()`);
+  await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
   await view('stream');
   const recording = new Recording(browser, 'views');
   await recording.region('.panel', '#view-stream', 600);
@@ -366,7 +367,13 @@ scenes.views = async (browser) => {
   await browser.run(set('neuron-order', 'strength'));
   await sleep(1200);
   await point('#neuron-canvas', 14, 14, true);
-  await sleep(4200);
+  await sleep(3600);
+  await recording.caption('Grouped by layer: the strongest neurons of every visit. Click a layer name to ablate that layer.');
+  await browser.run(set('neuron-order', 'layers'));
+  await sleep(3400);
+  await point('#neuron-canvas', 60, 17 * 20 + 10, true);
+  await sleep(2600);
+  await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
   await recording.finish(1000);
 };
 
