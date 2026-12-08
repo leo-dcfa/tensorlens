@@ -1092,7 +1092,16 @@
     if (!dom.modelSettings) return;
     dom.modelSettings.textContent = '';
     for (const setting of (state.info && state.info.settings) || []) {
-      const label = node('label', null, setting.label + ' ');
+      const label = node('label');
+      const name = node('span', null, setting.label);
+      if (setting.name === 'reasoning_effort') {
+        name.className = 'tip';
+        name.tabIndex = 0;
+        name.dataset.tip =
+          'How much the model reasons before it answers. Low levels answer quickly, high levels think longer first. ' +
+          'Ask the same question at two levels and compare the thinking tokens in the token flow.';
+      }
+      label.append(name, ' ');
       const select = node('select');
       select.dataset.setting = setting.name;
       for (const option of setting.options || []) {
@@ -1103,14 +1112,6 @@
       }
       label.append(select);
       dom.modelSettings.append(label);
-      if (setting.name === 'reasoning_effort') {
-        const tip = node('span', 'tip', '?');
-        tip.tabIndex = 0;
-        tip.dataset.tip =
-          'How much the model reasons before it answers. Low levels answer quickly, high levels think longer first. ' +
-          'Ask the same question at two levels and compare the thinking tokens in the token flow.';
-        dom.modelSettings.append(tip);
-      }
     }
     dom.modelSettings.hidden = dom.rawMode.checked;
   }
@@ -1387,8 +1388,6 @@
       dom.modelSelect.append(entry);
     }
     dom.modelSelect.hidden = models.length < 2;
-    const modelTip = byId('model-tip');
-    if (modelTip) modelTip.hidden = models.length < 2;
   }
 
   async function switchModel() {
@@ -1410,7 +1409,7 @@
     }
   }
 
-  // Quick tips: every "?" carries its text in data-tip. One floating box shows it on hover, on keyboard
+  // Quick tips: a label with a dotted underline carries an explanation in data-tip. One floating box shows it on hover, on keyboard
   // focus and on a tap, kept inside the window.
   function wireTips() {
     const box = byId('tip-box');
@@ -1449,8 +1448,6 @@
     document.addEventListener('click', function (event) {
       const tip = tipOf(event);
       if (!tip) return hide();
-      // A tip inside a label must not toggle the label's control.
-      event.preventDefault();
       show(tip);
     });
     window.addEventListener('scroll', hide, true);
