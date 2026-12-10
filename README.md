@@ -330,10 +330,9 @@ What is not there yet:
     ./target/release/tensorlens generate --model /path/to/Inkling-2-Mini "The capital of France is" --lens 3
     ./target/release/tensorlens serve --mock                               # the dashboard without a model
 
-It listens on loopback only unless you pass `--host` together with `--api-key`. On a private network whose
-every device you trust (a VPN, say), `--host <that address> --without-key` serves that one address with no
-key: anyone who can reach the port can then run and steer the model, and the dashboard must be opened by that
-address.
+It listens on this machine only, and nothing has to be set up: open the address in a browser. To use it from
+another machine, forward the port (`ssh -L 8090:127.0.0.1:8090 that-machine`); `tensorlens serve --help` lists
+the options for serving on a network.
 
 Pythia and GPT-2 need nothing but a CPU: `pythia-70m` runs in under 1 GB of RAM, `pythia-1.4b` in about 6 GB.
 
