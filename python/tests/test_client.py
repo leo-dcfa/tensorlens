@@ -238,6 +238,23 @@ class CircuitTest(unittest.TestCase):
         self.lens.generate("The capital of France is", max_tokens=1)
         np.testing.assert_array_equal(self.lens.logits(4, tokens), plain)
 
+    def test_a_capture_is_one_row_per_prompt_and_layer(self):
+        prompts = ["I loved it. Overall, the movie was", "I hated it. Overall, the movie was",
+                   "The capital of France is"]
+        layers, width = self.lens.info["num_layers"], self.lens.info["hidden_size"]
+        captured = self.lens.capture(prompts)
+        self.assertEqual(captured.shape, (3, layers, width))
+        self.assertEqual(captured.dtype, np.float32)
+        # The same last token enters the first layer the same.
+        np.testing.assert_array_equal(captured[0, 0], captured[1, 0])
+        self.assertGreater(float(np.abs(captured[0, -1] - captured[1, -1]).max()), 0.1)
+        self.lens.generate(prompts[2], max_tokens=1)
+        single = self.lens.activation(3, 4)
+        np.testing.assert_allclose(captured[2, 3], single, atol=2e-3 * float(np.abs(single).max()))
+        self.assertEqual(self.lens.capture(prompts, "mlp_out", layers=[4, 1]).shape, (3, 2, width))
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.capture([])
+
     def test_an_attribution_adds_up_to_the_logit_difference(self):
         prompt = "The capital of France is"
         result = self.lens.attribution(prompt, " Paris", " Rome")

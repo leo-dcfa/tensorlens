@@ -1,6 +1,6 @@
 // TensorLens dashboard, the circuit tools: the attention pattern of the pinned cell (which earlier tokens each
 // head read from), direct logit attribution for the pinned token (which layers and heads pushed its answer),
-// and activation patching between two prompts. Plain JavaScript like app.js, which this file
+// activation patching between two prompts, and a set of prompts projected to a plane layer by layer. Plain JavaScript like app.js, which this file
 // leans on through window.tensorlens. Both panels stay hidden for a model whose engine does not offer them.
 
 (function () {
@@ -22,6 +22,15 @@
     attributionSummary: document.getElementById('attribution-summary'),
     attributionWrap: document.getElementById('attribution-wrap'),
     attributionCanvas: document.getElementById('attribution-canvas'),
+    capturePanel: document.getElementById('capture-panel'),
+    capturePrompts: document.getElementById('capture-prompts'),
+    captureForm: document.getElementById('capture-form'),
+    captureSite: document.getElementById('capture-site'),
+    captureLayer: document.getElementById('capture-layer'),
+    capturePlay: document.getElementById('capture-play'),
+    captureLegend: document.getElementById('capture-legend'),
+    captureSummary: document.getElementById('capture-summary'),
+    captureCanvas: document.getElementById('capture-canvas'),
     patchPanel: document.getElementById('patch-panel'),
     patchForm: document.getElementById('patch-form'),
     patchSource: document.getElementById('patch-source'),
@@ -42,6 +51,10 @@
     attentionToken: 0,
     /// The last sweep, as the server answered it.
     patch: null,
+    /// The last prompt set: {layers, points, explained, site, entries: [{label, text}], labels}.
+    capture: null,
+    captureTimer: null,
+    geomC: { width: 560, height: 400, pad: 28 },
     /// The last attribution, as the server answered it, with the position it is for.
     attribution: null,
     attributionToken: 0,
@@ -534,11 +547,163 @@
   el.patchCanvas.addEventListener('mouseleave', hideTip);
 
   // -------------------------------------------------------------------------------------------
+  // A set of prompts: each prompt's activation at its last token, flattened to a plane per layer
+  // -------------------------------------------------------------------------------------------
+
+  const LABEL_COLOURS = ['#5eead4', '#fb923c', '#60a5fa', '#f472b6', '#facc15', '#a78bfa', '#4ade80', '#f87171'];
+
+  /// The lines of the text box: `label | prompt`, or a prompt alone.
+  function captureEntries() {
+    return el.capturePrompts.value.split('\n').map(function (line) {
+      const cut = line.indexOf(' | ');
+      return cut < 0 ? { label: '', text: line } : { label: line.slice(0, cut).trim(), text: line.slice(cut + 3) };
+    }).filter(function (entry) { return entry.text.trim().length > 0; });
+  }
+
+  function captureColour(label) {
+    const index = C.capture.labels.indexOf(label);
+    return LABEL_COLOURS[index % LABEL_COLOURS.length];
+  }
+
+  /// Where each prompt's dot is on the canvas at the layer shown, fitted to the frame.
+  function capturePlaces() {
+    const shown = C.capture;
+    const points = shown.points[Number(el.captureLayer.value)] || [];
+    const geom = C.geomC;
+    let reach = 1e-9;
+    points.forEach(function (point) { reach = Math.max(reach, Math.abs(point[0]), Math.abs(point[1])); });
+    const half = Math.min(geom.width, geom.height) / 2 - geom.pad;
+    return points.map(function (point) {
+      return { x: geom.width / 2 + (point[0] / reach) * half, y: geom.height / 2 - (point[1] / reach) * half };
+    });
+  }
+
+  function drawCapture() {
+    const shown = C.capture;
+    const geom = C.geomC;
+    const ctx = sized(el.captureCanvas, geom.width, geom.height);
+    ctx.strokeStyle = '#232b38';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(geom.pad, geom.height / 2);
+    ctx.lineTo(geom.width - geom.pad, geom.height / 2);
+    ctx.moveTo(geom.width / 2, geom.pad);
+    ctx.lineTo(geom.width / 2, geom.height - geom.pad);
+    ctx.stroke();
+    if (!shown) return;
+    const index = Number(el.captureLayer.value);
+    const share = shown.explained[index] || [0, 0];
+    el.captureSummary.textContent =
+      shown.site + ' of layer ' + shown.layers[index] + ' · ' + shown.entries.length +
+      ' prompts, each at its last token · the two directions shown hold ' +
+      app.pct(share[0] + share[1]) + ' of what differs between them' +
+      (share[0] + share[1] === 0 ? ' (nothing differs yet: every prompt is the same here)' : '');
+    capturePlaces().forEach(function (place, prompt) {
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = captureColour(shown.entries[prompt].label);
+      ctx.beginPath();
+      ctx.arc(place.x, place.y, 6, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  function stopCapturePlay() {
+    if (C.captureTimer) clearInterval(C.captureTimer);
+    C.captureTimer = null;
+    el.capturePlay.textContent = 'play';
+  }
+
+  el.captureForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    stopCapturePlay();
+    const entries = captureEntries();
+    if (!entries.length) {
+      el.captureSummary.textContent = 'Write at least one prompt.';
+      return;
+    }
+    el.captureSummary.textContent = 'running ' + entries.length + ' prompts…';
+    const body = {
+      prompts: entries.map(function (entry) { return entry.text; }),
+      site: el.captureSite.value,
+    };
+    app.apiJson('/lens/capture', { method: 'POST', body: JSON.stringify(body) }).then(
+      function (reply) {
+        const labels = [];
+        entries.forEach(function (entry) { if (labels.indexOf(entry.label) < 0) labels.push(entry.label); });
+        C.capture = {
+          site: reply.site,
+          layers: reply.layers,
+          points: reply.projection.points,
+          explained: reply.projection.explained,
+          entries: entries,
+          labels: labels,
+        };
+        el.captureLayer.max = String(reply.layers.length - 1);
+        el.captureLayer.value = String(reply.layers.length - 1);
+        el.captureLayer.disabled = false;
+        el.capturePlay.disabled = false;
+        el.captureLegend.textContent = '';
+        labels.forEach(function (label) {
+          const item = document.createElement('span');
+          const dot = document.createElement('i');
+          dot.style.background = captureColour(label);
+          item.append(dot, label || 'no label');
+          el.captureLegend.append(item);
+        });
+        drawCapture();
+      },
+      function (error) {
+        C.capture = null;
+        el.captureSummary.textContent = String(error.message || error);
+        drawCapture();
+      }
+    );
+  });
+  el.captureLayer.addEventListener('input', function () {
+    stopCapturePlay();
+    drawCapture();
+  });
+  el.capturePlay.addEventListener('click', function () {
+    if (C.captureTimer) return stopCapturePlay();
+    el.capturePlay.textContent = 'stop';
+    el.captureLayer.value = '0';
+    drawCapture();
+    C.captureTimer = setInterval(function () {
+      const next = Number(el.captureLayer.value) + 1;
+      if (next > Number(el.captureLayer.max)) return stopCapturePlay();
+      el.captureLayer.value = String(next);
+      drawCapture();
+    }, 450);
+  });
+  el.captureCanvas.addEventListener('mousemove', function (event) {
+    if (!C.capture) return hideTip();
+    const box = el.captureCanvas.getBoundingClientRect();
+    const x = event.clientX - box.left;
+    const y = event.clientY - box.top;
+    let near = -1;
+    let best = 100;
+    capturePlaces().forEach(function (place, prompt) {
+      const distance = (place.x - x) * (place.x - x) + (place.y - y) * (place.y - y);
+      if (distance < best) {
+        best = distance;
+        near = prompt;
+      }
+    });
+    if (near < 0) return hideTip();
+    const entry = C.capture.entries[near];
+    showTip(event, (entry.label ? entry.label + '\n' : '') + entry.text);
+  });
+  el.captureCanvas.addEventListener('mouseleave', hideTip);
+
+  // -------------------------------------------------------------------------------------------
   // Following the rest of the dashboard
   // -------------------------------------------------------------------------------------------
 
   function update(kind) {
     el.patchPanel.hidden = !has('patch');
+    el.capturePanel.hidden = !has('capture');
+    if (kind === 'start') drawCapture();
     if (kind === 'reset') {
       C.attention = null;
       C.attentionToken += 1;

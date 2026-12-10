@@ -285,6 +285,26 @@ class Client:
             body["sites"] = list(sites)
         return Patching(self._call("POST", "/lens/patch", body))
 
+    def capture(self, prompts: Sequence[Union[str, Sequence[int]]], site: str = "resid_pre",
+                layers: Optional[Sequence[int]] = None) -> np.ndarray:
+        """Run many prompts and keep one activation of each: ``site`` at the prompt's last token, at each of
+        ``layers`` (default all). Returns ``[prompt, layer, hidden_size]`` as float32.
+
+            x = lens.capture(["I loved it. The movie was", "I hated it. The movie was"])
+            x[:, 12]            # every prompt at layer 12: the rows a probe is fitted on
+
+        Active interventions apply to every run.
+        """
+        _check_site(site)
+        body: Dict[str, Any] = {"prompts": [_tokens(prompt) for prompt in prompts], "site": site,
+                                "format": "f32"}
+        if layers is not None:
+            body["layers"] = [int(layer) for layer in layers]
+        with self._open("POST", "/lens/capture", body) as response:
+            shape = tuple(int(size) for size in response.headers["x-tensorlens-shape"].split(","))
+            raw = response.read()
+        return np.frombuffer(raw, dtype="<f4").reshape(shape).astype(np.float32)
+
     def attribution(self, prompt: Union[str, Sequence[int]], answer: Union[str, int],
                     wrong: Union[str, int, None] = None, position: Optional[int] = None) -> Attribution:
         """Direct logit attribution: split the logit of ``answer`` (minus ``wrong``, when given) at

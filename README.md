@@ -154,6 +154,11 @@ The circuit tools, on Pythia and GPT-2 (checked on pythia-70m and pythia-160m):
   heads; a click on a head switches it off. On pythia-1.4b, " Paris" after "The capital of France is" comes
   mostly from head 7 of layer 15 (+3.5 logits) and the last layer's MLP (+3.3). It is the direct effect only:
   a part that matters because a later part reads it shows up under the later part.
+- **Prompt sets.** Run many prompts and keep one activation of each: a site at the prompt's last token, at
+  every layer (`POST /lens/capture`, `lens.capture(prompts)` as `[prompt, layer, hidden]`). The dashboard takes
+  a list of labelled prompts and shows each as a dot on the two directions in which the set varies most,
+  layer by layer: sixteen film reviews that all end in "Overall, the movie was" are one dot at layer 0 of
+  pythia-1.4b, mixed at layer 10, and apart by label at layer 23.
 - **Logits.** The logits of any tokens at any position of the last request (`POST /lens/logits`,
   `lens.logits(position, [" Paris", " Rome"])`), which is what a logit difference is measured with.
 
@@ -245,24 +250,20 @@ What interpretability researchers use that TensorLens does not have yet, in the 
 for Pythia and GPT-2 first. Visualisation is the point: each item ships with its view in the dashboard, not
 only as an API.
 
-1. **Batch activation capture.** Run a list of prompts and get one activation per prompt (a site, a layer, a
-   position) as one array. Probes, steering vectors and autoencoders are all built on it.
-   *View:* a prompt-set panel: paste or load prompts with labels, see them run, and a 2D projection of their
-   activations coloured by label, layer by layer.
-2. **Linear probes.** Fit a linear classifier on activations at each layer and report where a property becomes
+1. **Linear probes.** Fit a linear classifier on activations at each layer and report where a property becomes
    readable. Fitting in the Python client; the engine applies a saved probe live.
    *View:* accuracy by layer as a curve, and tokens coloured by the probe's score as text streams.
-3. **Contrast steering vectors.** The mean activation difference between two sets of prompts, added while
+2. **Contrast steering vectors.** The mean activation difference between two sets of prompts, added while
    generating. Steering toward a token or a given vector exists today; this builds the vector from data.
    *View:* a strength slider with the plain and steered continuations side by side.
-4. **Attribution patching.** A gradient approximation of the patching sweep: every head and position from two
+3. **Attribution patching.** A gradient approximation of the patching sweep: every head and position from two
    forward passes and one backward pass. Needs a backward pass, which the engine does not have.
    *View:* the patching grids, with the estimate and the exact sweep switchable to compare.
-5. **Sparse autoencoder features.** Load published autoencoders, show which features fire on each token, and
+4. **Sparse autoencoder features.** Load published autoencoders, show which features fire on each token, and
    ablate or steer by feature. The way below the layer level, since single neurons mix several things.
    *View:* the features firing on the pinned token, each with its top-activating examples and the tokens it
    promotes; click one to ablate or steer it.
-6. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
+5. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
    between two heads and not only that each matters.
    *View:* a circuit graph: heads as nodes by layer, edges weighted by the measured effect.
 

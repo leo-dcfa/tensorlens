@@ -482,6 +482,27 @@ pub struct Attribution {
     pub attn_bias: Vec<f32>,
 }
 
+/// A batch capture: for each prompt, one site's activation at its last token, at each layer named.
+/// Interventions that are active apply to every run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaptureRequest {
+    pub prompts: Vec<Vec<u32>>,
+    pub site: Site,
+    /// The layers to keep; all of them when empty.
+    #[serde(default)]
+    pub layers: Vec<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Capture {
+    pub prompts: u32,
+    /// The layers kept, in the order of `values`.
+    pub layers: Vec<u16>,
+    pub width: u32,
+    /// `[prompt][layer][width]`, row major.
+    pub values: Vec<f32>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error("invalid request: {0}")]
@@ -571,6 +592,14 @@ pub trait Engine: Send + Sync {
         let _ = request;
         Err(EngineError::Unsupported(
             "this engine cannot patch activations between prompts".to_string(),
+        ))
+    }
+
+    /// Run many prompts and keep one activation of each. It leaves the last request as it was.
+    fn capture(&self, request: &CaptureRequest) -> Result<Capture> {
+        let _ = request;
+        Err(EngineError::Unsupported(
+            "this engine cannot capture activations over a set of prompts".to_string(),
         ))
     }
 

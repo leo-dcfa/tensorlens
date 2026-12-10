@@ -75,6 +75,14 @@ result.top(3)         # [('15.7', 3.27), ('17.6', 1.56), ('15.3', 1.48)]: head 7
 result.heads          # [layer, head]; result.attn and result.mlp are per layer
 ```
 
+A capture runs many prompts and keeps one activation of each, at the prompt's last token:
+
+```python
+x = lens.capture(["I loved it. The movie was", "I hated it. The movie was"])   # [prompt, layer, hidden]
+x[:, 12]                                                  # every prompt at layer 12
+lens.capture(prompts, site="mlp_out", layers=[4, 8])      # another site, some layers
+```
+
 Sites are `resid_pre` (the residual stream entering a layer), `attn_out` and `mlp_out`. A looped model visits
 some layers several times: interventions name a *layer* (optionally `passes=[0, 2]`), traces and activations
 name a *visit*; `lens.visits` lists which layer each visit runs.

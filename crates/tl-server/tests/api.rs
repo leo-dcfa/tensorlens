@@ -582,6 +582,24 @@ async fn circuit_routes_check_their_arguments_and_pass_on_the_engines_refusal() 
             StatusCode::BAD_REQUEST,
         ),
         (
+            post("/lens/capture", &json!({ "prompts": "a" })),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post(
+                "/lens/capture",
+                &json!({ "prompts": ["a"], "format": "csv" }),
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post(
+                "/lens/capture",
+                &json!({ "prompts": [[1, 2], [3]], "site": "mlp_out" }),
+            ),
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
             post("/lens/attribute", &json!({ "prompt": 3, "answer": 1 })),
             StatusCode::BAD_REQUEST,
         ),

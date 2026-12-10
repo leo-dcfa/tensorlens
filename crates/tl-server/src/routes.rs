@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 use tl_api::{
-    ActiveIntervention, AttentionPattern, AttributeRequest, Engine, Intervention, KernelSlot,
-    PatchRequest, PatchSite, Site, TensorInfo, TensorStats, TokenInfo,
+    ActiveIntervention, AttentionPattern, AttributeRequest, CaptureRequest, Engine, Intervention,
+    KernelSlot, PatchRequest, PatchSite, Site, TensorInfo, TensorStats, TokenInfo,
 };
 use tokio_stream::wrappers::BroadcastStream;
 
@@ -446,6 +446,116 @@ pub(crate) async fn attribute(
     reply["answer"] = json!(answer);
     reply["wrong"] = json!(wrong);
     Ok(Json(reply))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureBody {
+    /// The prompts: each a text or token ids.
+    prompts: Vec<Value>,
+    #[serde(default)]
+    site: Option<Site>,
+    /// The layers to keep; all when absent.
+    #[serde(default)]
+    layers: Vec<u16>,
+    /// `projection` (the default): each layer's activations flattened to two dimensions, as JSON.
+    /// `f32`: the activations themselves, as raw little-endian 32-bit floats.
+    #[serde(default)]
+    format: Option<String>,
+}
+
+/// The activation of one site at the last token of each of many prompts. It takes its turn in the
+/// generation queue.
+pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
+    let body: CaptureBody = serde_json::from_slice(&body)
+        .map_err(|error| ApiError::invalid(format!("invalid capture request: {error}")))?;
+    let raw = match body.format.as_deref() {
+        None | Some("projection") => false,
+        Some("f32") => true,
+        Some(other) => {
+            return Err(ApiError::invalid(format!(
+                "unknown format {other:?}, expected projection or f32"
+            )))
+        }
+    };
+    let _turn = state.queue().await;
+    let engine = state.engine();
+    let prompts = body
+        .prompts
+        .iter()
+        .enumerate()
+        .map(|(index, prompt)| tokens_of(engine.as_ref(), prompt, &format!("prompt {index}")))
+        .collect::<ApiResult<Vec<Vec<TokenInfo>>>>()?;
+    let request = CaptureRequest {
+        prompts: prompts
+            .iter()
+            .map(|prompt| prompt.iter().map(|token| token.id).collect())
+            .collect(),
+        site: body.site.unwrap_or(Site::ResidPre),
+        layers: body.layers,
+    };
+    let site = request.site;
+    let work = tokio::task::spawn_blocking(move || -> tl_api::Result<(tl_api::Capture, Value)> {
+        let capture = engine.capture(&request)?;
+        if raw {
+            return Ok((capture, Value::Null));
+        }
+        let count = capture.prompts as usize;
+        let width = capture.width as usize;
+        let layers = capture.layers.len();
+        let mut points: Vec<Vec<[f32; 2]>> = Vec::with_capacity(layers);
+        let mut explained = Vec::with_capacity(layers);
+        for layer in 0..layers {
+            // This layer's rows, one per prompt.
+            let rows: Vec<f32> = (0..count)
+                .flat_map(|prompt| {
+                    capture.values[(prompt * layers + layer) * width..][..width]
+                        .iter()
+                        .copied()
+                })
+                .collect();
+            let (mut plane, share) = crate::project::principal_plane(&rows, count, width);
+            if let Some(previous) = points.last() {
+                crate::project::align(&mut plane, previous);
+            }
+            points.push(plane);
+            explained.push(share);
+        }
+        let projection = json!({ "points": points, "explained": explained });
+        Ok((capture, projection))
+    });
+    let (capture, projection) = work
+        .await
+        .map_err(|error| ApiError::internal(format!("the capture failed: {error}")))??;
+    if raw {
+        let mut bytes = Vec::with_capacity(capture.values.len() * 4);
+        for value in &capture.values {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let shape = format!(
+            "{},{},{}",
+            capture.prompts,
+            capture.layers.len(),
+            capture.width
+        );
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+                (header::HeaderName::from_static("x-tensorlens-shape"), shape),
+            ],
+            bytes,
+        )
+            .into_response());
+    }
+    Ok(Json(json!({
+        "prompts": capture.prompts,
+        "site": site,
+        "layers": capture.layers,
+        "width": capture.width,
+        "last_tokens": prompts.iter().map(|prompt| prompt.last()).collect::<Vec<_>>(),
+        "projection": projection,
+    }))
+    .into_response())
 }
 
 // ---------------------------------------------------------------------------------------------

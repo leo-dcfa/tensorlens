@@ -724,3 +724,43 @@ strong.busy::before {
   margin: 4px 0 8px;
   font-size: 13px;
 }
+
+.capture-grid {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) minmax(480px, 1.2fr);
+  gap: 16px;
+  margin-top: 6px;
+}
+
+.capture-grid textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.capture-grid input[type="range"] {
+  width: 220px;
+}
+
+.capture-legend {
+  display: inline-flex;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.capture-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+
+@media (max-width: 1000px) {
+  .capture-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tl_api::{
-    AttributeRequest, Engine, EngineError, GenerateRequest, Intervention, LensEvent, LensOptions,
-    PassFilter, PatchRequest, PatchSite, Sampling, Site, SteerDirection, TokenPhase,
+    AttributeRequest, CaptureRequest, Engine, EngineError, GenerateRequest, Intervention,
+    LensEvent, LensOptions, PassFilter, PatchRequest, PatchSite, Sampling, Site, SteerDirection,
+    TokenPhase,
 };
 use tl_engine::dense::changes::{self, Sizes};
 use tl_engine::{DenseEngine, DenseModel, EngineOptions, TokenizerFile};
@@ -1023,4 +1024,90 @@ fn check_attribution(name: &str) {
 fn an_attribution_adds_up_to_the_logit() {
     check_attribution("pythia-70m");
     check_attribution("gpt2");
+}
+
+#[test]
+fn a_capture_keeps_each_prompts_last_activation() {
+    let Some(folder) = model_dir("pythia-70m") else {
+        return;
+    };
+    let engine = DenseEngine::load(&folder, EngineOptions::default()).unwrap();
+    let prompts = [
+        "I loved it. Overall, the movie was",
+        "I hated it. Overall, the movie was",
+        "The capital of France is",
+    ];
+    let request = CaptureRequest {
+        prompts: prompts
+            .iter()
+            .map(|prompt| ids_of(&engine, prompt))
+            .collect(),
+        site: Site::ResidPre,
+        layers: Vec::new(),
+    };
+    let capture = engine.capture(&request).unwrap();
+    let (layers, width) = (6usize, capture.width as usize);
+    assert_eq!(capture.layers, (0..layers as u16).collect::<Vec<_>>());
+    assert_eq!(capture.values.len(), prompts.len() * layers * width);
+    let row = |capture: &tl_api::Capture, prompt: usize, layer: usize| {
+        capture.values[(prompt * capture.layers.len() + layer) * width..][..width].to_vec()
+    };
+    // Two prompts that end with the same token enter the first layer the same, and then differ.
+    assert_eq!(row(&capture, 0, 0), row(&capture, 1, 0));
+    assert_ne!(row(&capture, 0, 3), row(&capture, 1, 3));
+    // Each row is what a single request reads back at that prompt's last position (stored as f16).
+    for (index, prompt) in prompts.iter().enumerate() {
+        run(&engine, prompt, 1);
+        let last = request.prompts[index].len() as u32 - 1;
+        for layer in [0usize, 2, 5] {
+            let single = engine
+                .read_activation(layer as u16, Site::ResidPre, last)
+                .unwrap();
+            let size = single
+                .iter()
+                .fold(0.0f32, |most, value| most.max(value.abs()));
+            for (got, want) in row(&capture, index, layer).iter().zip(&single) {
+                assert!(
+                    (got - want).abs() <= 2e-3 * size.max(1.0),
+                    "{prompt} layer {layer}"
+                );
+            }
+        }
+    }
+    // Chosen layers of another site, in the order asked.
+    let some = engine
+        .capture(&CaptureRequest {
+            site: Site::MlpOut,
+            layers: vec![4, 1],
+            ..request.clone()
+        })
+        .unwrap();
+    assert_eq!(some.layers, vec![4, 1]);
+    assert_eq!(some.values.len(), prompts.len() * 2 * width);
+    run(&engine, prompts[2], 1);
+    let single = engine
+        .read_activation(1, Site::MlpOut, request.prompts[2].len() as u32 - 1)
+        .unwrap();
+    let size = single
+        .iter()
+        .fold(0.0f32, |most, value| most.max(value.abs()));
+    for (got, want) in row(&some, 2, 1).iter().zip(&single) {
+        assert!((got - want).abs() <= 2e-3 * size.max(1.0));
+    }
+    for bad in [
+        CaptureRequest {
+            prompts: Vec::new(),
+            ..request.clone()
+        },
+        CaptureRequest {
+            prompts: vec![Vec::new()],
+            ..request.clone()
+        },
+        CaptureRequest {
+            layers: vec![6],
+            ..request.clone()
+        },
+    ] {
+        assert!(matches!(engine.capture(&bad), Err(EngineError::Invalid(_))));
+    }
 }

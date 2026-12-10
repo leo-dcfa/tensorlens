@@ -164,6 +164,56 @@ The answer and the other answer must each be one token, usually with a leading s
     <div id="patch-wrap" class="canvas-wrap small" hidden><canvas id="patch-canvas"></canvas></div>
   </section>
 
+  <section class="panel" id="capture-panel" hidden>
+    <div class="row">
+      <strong><span class="tip" tabindex="0" data-tip="Run a set of prompts and look at where the model puts them.
+
+One prompt per line, with an optional label in front: label | prompt. For every prompt the engine keeps the activation at its last token, at every layer. Each dot is one prompt, placed along the two directions in which the set varies most at that layer, and coloured by its label.
+
+Move through the layers to see where the labels come apart: that is where the model has worked out what separates them. Prompts that end with the same words start as one dot, because the last token is all the first layer has seen.">prompt set</span></strong>
+      <span class="muted">run many prompts, one per line (label | prompt), and see at which layer the model tells them apart</span>
+    </div>
+    <div class="capture-grid">
+      <div>
+        <textarea id="capture-prompts" rows="17" spellcheck="false">positive | I loved every minute of it. Overall, the movie was
+positive | What a wonderful, moving story. Overall, the movie was
+positive | The acting was brilliant and the ending perfect. Overall, the movie was
+positive | A joy from start to finish. Overall, the movie was
+positive | Beautiful, funny and full of heart. Overall, the movie was
+positive | I would happily watch it again tomorrow. Overall, the movie was
+positive | The best film I have seen in years. Overall, the movie was
+positive | Everyone in the cinema was smiling. Overall, the movie was
+negative | I hated every minute of it. Overall, the movie was
+negative | What a dull, lifeless story. Overall, the movie was
+negative | The acting was wooden and the ending a mess. Overall, the movie was
+negative | A chore from start to finish. Overall, the movie was
+negative | Ugly, boring and full of clichés. Overall, the movie was
+negative | I would never sit through it again. Overall, the movie was
+negative | The worst film I have seen in years. Overall, the movie was
+negative | Everyone in the cinema was yawning. Overall, the movie was</textarea>
+        <form id="capture-form" class="patch-form">
+          <label>site
+            <select id="capture-site">
+              <option value="resid_pre">resid_pre (the stream entering a layer)</option>
+              <option value="attn_out">attn_out (what attention wrote)</option>
+              <option value="mlp_out">mlp_out (what the MLP wrote)</option>
+            </select>
+          </label>
+          <button type="submit" class="primary">Run the set</button>
+        </form>
+      </div>
+      <div>
+        <div class="patch-form">
+          <label>layer <input id="capture-layer" type="range" min="0" max="0" value="0" disabled></label>
+          <button type="button" id="capture-play" disabled>play</button>
+          <span id="capture-legend" class="capture-legend"></span>
+        </div>
+        <div id="capture-summary" class="muted patch-summary">Run the set to see it.</div>
+        <div class="canvas-wrap small"><canvas id="capture-canvas"></canvas></div>
+      </div>
+    </div>
+  </section>
+
   <div class="stack">
     <section class="panel">
       <div class="row">

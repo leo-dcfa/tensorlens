@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::Result as AnyResult;
 use parking_lot::Mutex;
 use tl_api::{
-    ActiveIntervention, AttentionPattern, AttributeRequest, Attribution, ChatMessage, Engine,
-    EngineError, GenerateRequest, GenerateSummary, Intervention, KernelSlot, LensEvent, ModelInfo,
-    PassFilter, PatchRequest, PatchResult, Result, Site, SteerDirection, TensorInfo, TensorStats,
-    TokenInfo, VisitInfo, VisitStage,
+    ActiveIntervention, AttentionPattern, AttributeRequest, Attribution, Capture, CaptureRequest,
+    ChatMessage, Engine, EngineError, GenerateRequest, GenerateSummary, Intervention, KernelSlot,
+    LensEvent, ModelInfo, PassFilter, PatchRequest, PatchResult, Result, Site, SteerDirection,
+    TensorInfo, TensorStats, TokenInfo, VisitInfo, VisitStage,
 };
 
 use crate::dense::attribute;
+use crate::dense::capture;
 use crate::dense::changes::{self, LayerChange, Sizes};
 use crate::dense::model::{DenseModel, DenseState, Forward};
 use crate::dense::patch;
@@ -384,9 +385,16 @@ impl Engine for DenseEngine {
             max_context: spec.max_context as u32,
             settings: Vec::new(),
             chat: false,
-            features: ["attention", "heads", "patch", "logits", "attribution"]
-                .map(str::to_string)
-                .to_vec(),
+            features: [
+                "attention",
+                "heads",
+                "patch",
+                "logits",
+                "attribution",
+                "capture",
+            ]
+            .map(str::to_string)
+            .to_vec(),
         }
     }
 
@@ -561,6 +569,10 @@ impl Engine for DenseEngine {
 
     fn attribute(&self, request: &AttributeRequest) -> Result<Attribution> {
         attribute::attribute(&self.model, request, &self.compiled()?)
+    }
+
+    fn capture(&self, request: &CaptureRequest) -> Result<Capture> {
+        capture::capture(&self.model, request, &self.compiled()?)
     }
 
     fn kernels(&self) -> Vec<KernelSlot> {
