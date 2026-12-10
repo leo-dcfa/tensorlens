@@ -215,23 +215,32 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 ## Roadmap
 
 What interpretability researchers use that TensorLens does not have yet, in the order planned. All of it is
-for Pythia and GPT-2 first.
+for Pythia and GPT-2 first. Visualisation is the point: each item ships with its view in the dashboard, not
+only as an API.
 
 1. **Direct logit attribution.** For one answer token, how much each layer, each head and each MLP pushed its
    logit up or down. Needs the per-head read-out: what one head writes to the stream.
+   *View:* a bar per layer and a layers × heads grid, for the pinned token and a chosen answer.
 2. **Batch activation capture.** Run a list of prompts and get one activation per prompt (a site, a layer, a
    position) as one array. Probes, steering vectors and autoencoders are all built on it.
+   *View:* a prompt-set panel: paste or load prompts with labels, see them run, and a 2D projection of their
+   activations coloured by label, layer by layer.
 3. **Linear probes.** Fit a linear classifier on activations at each layer and report where a property becomes
-   readable. Fitting in the Python client; the engine applies a saved probe live, and the dashboard colours
-   tokens by its score.
+   readable. Fitting in the Python client; the engine applies a saved probe live.
+   *View:* accuracy by layer as a curve, and tokens coloured by the probe's score as text streams.
 4. **Contrast steering vectors.** The mean activation difference between two sets of prompts, added while
    generating. Steering toward a token or a given vector exists today; this builds the vector from data.
+   *View:* a strength slider with the plain and steered continuations side by side.
 5. **Attribution patching.** A gradient approximation of the patching sweep: every head and position from two
    forward passes and one backward pass. Needs a backward pass, which the engine does not have.
+   *View:* the patching grids, with the estimate and the exact sweep switchable to compare.
 6. **Sparse autoencoder features.** Load published autoencoders, show which features fire on each token, and
    ablate or steer by feature. The way below the layer level, since single neurons mix several things.
+   *View:* the features firing on the pinned token, each with its top-activating examples and the tokens it
+   promotes; click one to ablate or steer it.
 7. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
    between two heads and not only that each matters.
+   *View:* a circuit graph: heads as nodes by layer, edges weighted by the measured effect.
 
 ## Running
 
