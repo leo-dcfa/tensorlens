@@ -253,6 +253,10 @@ class Probe:
         self.folds: int = probe["folds"]
         self.best_layer: int = probe["best_layer"]
         self.points: np.ndarray = np.asarray(body["projection"]["points"], dtype=np.float32)
+        #: Per layer, the length of the contrast direction (``labels[1]``'s mean activation minus
+        #: ``labels[0]``'s) and the mean length of the activations it was measured on.
+        self.contrast_norm: np.ndarray = np.asarray(body["contrast"]["norm"], dtype=np.float32)
+        self.stream_norm: np.ndarray = np.asarray(body["contrast"]["stream_norm"], dtype=np.float32)
 
     def __repr__(self) -> str:
         best = float(self.accuracy[self.layers.index(self.best_layer)])

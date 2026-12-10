@@ -627,6 +627,18 @@ async fn circuit_routes_check_their_arguments_and_pass_on_the_engines_refusal() 
             get("/lens/probe/scores?layer=0&positions=1"),
             StatusCode::BAD_REQUEST,
         ),
+        (get("/lens/contrast?layer=0"), StatusCode::BAD_REQUEST),
+        (
+            post(
+                "/lens/steer/compare",
+                &json!({ "prompt": "a", "layer": 0, "strength": 1.0 }),
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post("/lens/steer/compare", &json!({ "prompt": "a", "layer": 0 })),
+            StatusCode::BAD_REQUEST,
+        ),
         (
             post(
                 "/lens/capture",

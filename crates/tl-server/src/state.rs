@@ -75,6 +75,9 @@ pub struct ProbeSet {
     /// A negative score reads as the first label, a positive one as the second.
     pub labels: [String; 2],
     pub probes: Vec<crate::probe::Probe>,
+    /// Per layer, the mean activation of the second label's prompts minus the first's: the contrast
+    /// steering vector.
+    pub directions: Vec<Vec<f32>>,
 }
 
 impl AppState {

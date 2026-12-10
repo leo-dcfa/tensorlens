@@ -629,7 +629,9 @@
   async function loadLayers(token) {
     const selected = S.selected;
     const site = el.neuronSite.value;
-    const column = S.columns[selected.position];
+    const column = selected && S.columns[selected.position];
+    // A new request can replace the columns while this one's neurons are still being read.
+    if (!column) return;
     const count = column.visits.length;
     const width = Math.max(320, el.neuronWrap.clientWidth - 18);
     const keep = Math.max(8, Math.floor((width - V.layerGeom.gutter - 4) / V.layerGeom.cell));

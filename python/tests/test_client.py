@@ -277,6 +277,26 @@ class CircuitTest(unittest.TestCase):
         with self.assertRaises(tensorlens.TensorlensError):
             self.lens.probe(english, ["english"] * 6)
 
+    def test_a_contrast_direction_steers_and_leaves_nothing_behind(self):
+        english = ["The cat sat on the mat and", "I went to the shop to buy", "She said that the weather was"]
+        french = ["Le chat est sur le tapis et", "Je suis allé au magasin pour", "Elle a dit que le temps était"]
+        probe = self.lens.probe(english + french, ["english"] * 3 + ["french"] * 3)
+        layer = self.lens.info["num_layers"] // 2
+        vector = self.lens.contrast_vector(layer)
+        self.assertEqual(vector.shape, (self.lens.info["hidden_size"],))
+        # The direction is the difference of the two labels' mean activations.
+        states = self.lens.capture(english + french, layers=[layer])[:, 0, :]
+        np.testing.assert_allclose(vector, states[3:].mean(axis=0) - states[:3].mean(axis=0), atol=1e-4)
+        self.assertAlmostEqual(float(np.linalg.norm(vector)), float(probe.contrast_norm[layer]), places=3)
+        before = self.lens.interventions()
+        plain, steered = self.lens.steer_compare("My brother and I went to the", layer, 6.0, max_tokens=8)
+        same, _ = self.lens.steer_compare("My brother and I went to the", layer, 0.0, max_tokens=8)
+        self.assertNotEqual(plain, steered)
+        self.assertEqual(plain, same)
+        self.assertEqual(self.lens.interventions(), before)
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.contrast_vector(999)
+
     def test_an_attribution_adds_up_to_the_logit_difference(self):
         prompt = "The capital of France is"
         result = self.lens.attribution(prompt, " Paris", " Rome")

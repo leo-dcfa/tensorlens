@@ -233,7 +233,10 @@ pub(crate) async fn activation(
     })))
 }
 
-fn number<T: std::str::FromStr>(params: &HashMap<String, String>, name: &str) -> ApiResult<T> {
+pub(crate) fn number<T: std::str::FromStr>(
+    params: &HashMap<String, String>,
+    name: &str,
+) -> ApiResult<T> {
     let raw = params
         .get(name)
         .ok_or_else(|| ApiError::invalid(format!("missing query parameter {name:?}")))?;
@@ -268,7 +271,11 @@ pub(crate) async fn attention(
 }
 
 /// Tokens given as text (tokenized) or as a list of ids.
-fn tokens_of(engine: &dyn Engine, value: &Value, what: &str) -> ApiResult<Vec<TokenInfo>> {
+pub(crate) fn tokens_of(
+    engine: &dyn Engine,
+    value: &Value,
+    what: &str,
+) -> ApiResult<Vec<TokenInfo>> {
     match value {
         Value::String(text) => Ok(engine.tokenize(text)?),
         Value::Array(ids) => ids
@@ -282,7 +289,7 @@ fn tokens_of(engine: &dyn Engine, value: &Value, what: &str) -> ApiResult<Vec<To
 }
 
 /// One token given as its text (which must be exactly one token) or as its id.
-fn token_of(engine: &dyn Engine, value: &Value, what: &str) -> ApiResult<TokenInfo> {
+pub(crate) fn token_of(engine: &dyn Engine, value: &Value, what: &str) -> ApiResult<TokenInfo> {
     match value {
         Value::String(text) => {
             let mut tokens = engine.tokenize(text)?;
@@ -543,7 +550,7 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
     type Work = (
         tl_api::Capture,
         Value,
-        Option<(Vec<crate::probe::Probe>, Value)>,
+        Option<(Vec<crate::probe::Probe>, Vec<Vec<f32>>, Value)>,
     );
     let second = labelled.as_ref().map(|(_, second)| second.clone());
     let work = tokio::task::spawn_blocking(move || -> tl_api::Result<Work> {
@@ -558,6 +565,9 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
         let mut explained = Vec::with_capacity(layers);
         let mut probes = Vec::new();
         let mut accuracy = Vec::new();
+        let mut directions = Vec::new();
+        let mut direction_norm = Vec::new();
+        let mut stream_norm = Vec::new();
         for layer in 0..layers {
             // This layer's rows, one per prompt.
             let rows: Vec<f32> = (0..count)
@@ -577,6 +587,11 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
                 let folds = crate::probe::folds(second);
                 accuracy.push(crate::probe::held_out_accuracy(&rows, width, second, folds));
                 probes.push(crate::probe::fit(&rows, width, second));
+                let direction = crate::steer::contrast(&rows, width, second);
+                let norm = |values: &[f32]| values.iter().map(|v| v * v).sum::<f32>().sqrt();
+                direction_norm.push(norm(&direction));
+                stream_norm.push(rows.chunks_exact(width).map(norm).sum::<f32>() / count as f32);
+                directions.push(direction);
             }
         }
         let projection = json!({ "points": points, "explained": explained });
@@ -589,7 +604,12 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
                 "folds": crate::probe::folds(second),
                 "best_layer": capture.layers[best],
             });
-            (probes, report)
+            let contrast = json!({ "norm": direction_norm, "stream_norm": stream_norm });
+            (
+                probes,
+                directions,
+                json!({ "probe": report, "contrast": contrast }),
+            )
         });
         Ok((capture, projection, fitted))
     });
@@ -624,15 +644,17 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
         "last_tokens": prompts.iter().map(|prompt| prompt.last()).collect::<Vec<_>>(),
         "projection": projection,
     });
-    if let (Some((probes, mut report)), Some((labels, _))) = (fitted, labelled) {
-        report["labels"] = json!(labels);
-        reply["probe"] = report;
+    if let (Some((probes, directions, mut report)), Some((labels, _))) = (fitted, labelled) {
+        report["probe"]["labels"] = json!(labels);
+        reply["probe"] = report["probe"].take();
+        reply["contrast"] = report["contrast"].take();
         state.set_probes(ProbeSet {
             model,
             site,
             layers: capture.layers.clone(),
             labels,
             probes,
+            directions,
         });
     }
     Ok(Json(reply).into_response())

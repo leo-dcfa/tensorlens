@@ -166,6 +166,14 @@ The circuit tools, on Pythia and GPT-2 (checked on pythia-70m and pythia-160m):
   dashboard the prompt-set panel draws that accuracy as a curve over the layers and colours the last
   generated text token by token. On the sixteen reviews, pythia-1.4b goes from a coin toss at layer 0 to 94%
   at layer 9. A probe that works shows the label is readable, not that the model uses it.
+- **Contrast steering.** The same labelled set gives a direction at every layer: the mean activation of one
+  label's prompts minus the other's. `POST /lens/steer/compare` (`lens.steer_compare(prompt, layer,
+  strength)`) continues a text without and with that direction added at every token, both greedily, and
+  removes it again; `GET /lens/contrast` (`lens.contrast_vector(layer)`) hands out the vector. In the dashboard
+  the prompt-set panel has a strength slider with the plain and the steered continuation side by side, and
+  Keep makes the steering one of the active changes. On the reviews at layer 14 of pythia-1.4b, "I just
+  watched the new film and I think it was" continues "a good film" plain, "a bad idea" at strength 4 and "a
+  great movie" at -4.
 - **Logits.** The logits of any tokens at any position of the last request (`POST /lens/logits`,
   `lens.logits(position, [" Paris", " Rome"])`), which is what a logit difference is measured with.
 
@@ -257,17 +265,14 @@ What interpretability researchers use that TensorLens does not have yet, in the 
 for Pythia and GPT-2 first. Visualisation is the point: each item ships with its view in the dashboard, not
 only as an API.
 
-1. **Contrast steering vectors.** The mean activation difference between two sets of prompts, added while
-   generating. Steering toward a token or a given vector exists today; this builds the vector from data.
-   *View:* a strength slider with the plain and steered continuations side by side.
-2. **Attribution patching.** A gradient approximation of the patching sweep: every head and position from two
+1. **Attribution patching.** A gradient approximation of the patching sweep: every head and position from two
    forward passes and one backward pass. Needs a backward pass, which the engine does not have.
    *View:* the patching grids, with the estimate and the exact sweep switchable to compare.
-3. **Sparse autoencoder features.** Load published autoencoders, show which features fire on each token, and
+2. **Sparse autoencoder features.** Load published autoencoders, show which features fire on each token, and
    ablate or steer by feature. The way below the layer level, since single neurons mix several things.
    *View:* the features firing on the pinned token, each with its top-activating examples and the tokens it
    promotes; click one to ablate or steer it.
-4. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
+3. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
    between two heads and not only that each matters.
    *View:* a circuit graph: heads as nodes by layer, edges weighted by the measured effect.
 

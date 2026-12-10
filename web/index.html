@@ -224,6 +224,28 @@ A probe that works shows the label is readable there, not that the model uses it
           <canvas id="probe-canvas"></canvas>
           <div id="probe-strip" class="probe-strip"></div>
         </div>
+        <div id="steer-box" hidden>
+          <div class="row probe-title">
+            <strong><span class="tip" tabindex="0" data-tip="Steering tests whether the model uses what the probe can read.
+
+The direction is the mean activation of one label&#x27;s prompts minus the other&#x27;s, at the layer shown. It is added to the stream at every token while the model continues your text. Strength 1 adds that difference once; a negative strength steers towards the other label.
+
+Both continuations pick the most likely token each time, so the only difference between them is the steering. Too much strength breaks the text: the stream leaves the region the later layers were trained on.
+
+Keep adds the steering to the active changes, so everything else in the dashboard runs with it.">steer</span></strong>
+            <span id="steer-summary" class="muted"></span>
+          </div>
+          <form id="steer-form" class="patch-form">
+            <label>continue <input id="steer-prompt" type="text" value="I just watched the new film and I think it was" spellcheck="false"></label>
+            <label>strength <input id="steer-strength" type="range" min="-12" max="12" step="0.5" value="4"></label>
+            <button type="submit" class="primary">Steer</button>
+            <button type="button" id="steer-keep">Keep</button>
+          </form>
+          <div class="steer-sides">
+            <div><div class="muted">plain</div><p id="steer-plain"></p></div>
+            <div><div class="muted" id="steer-side">steered</div><p id="steer-steered"></p></div>
+          </div>
+        </div>
       </div>
     </div>
   </section>

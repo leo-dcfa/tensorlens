@@ -12,6 +12,7 @@ mod probe;
 mod project;
 mod routes;
 mod state;
+mod steer;
 mod text;
 
 pub use error::ApiError;
@@ -62,6 +63,8 @@ pub fn router(state: AppState) -> Router {
         .route("/lens/attribute", post(routes::attribute))
         .route("/lens/capture", post(routes::capture))
         .route("/lens/probe/scores", get(routes::probe_scores))
+        .route("/lens/contrast", get(steer::vector))
+        .route("/lens/steer/compare", post(steer::compare))
         .route(
             "/lens/kernels",
             get(routes::kernels).post(routes::set_kernel),

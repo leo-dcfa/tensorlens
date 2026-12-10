@@ -6,7 +6,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -330,6 +330,26 @@ class Client:
         for the second."""
         reply = self._call("GET", "/lens/probe/scores", query={"layer": layer, "positions": positions})
         return np.asarray(reply["scores"], dtype=np.float32)
+
+    def contrast_vector(self, layer: int) -> np.ndarray:
+        """The contrast direction of ``layer`` from the last ``probe`` call: the second label's mean
+        activation minus the first's. Pass it to ``steer`` to keep it active, or use it as you like."""
+        reply = self._call("GET", "/lens/contrast", query={"layer": layer})
+        return np.asarray(reply["vector"], dtype=np.float32)
+
+    def steer_compare(self, prompt: Union[str, Sequence[int]], layer: int, strength: float,
+                      max_tokens: int = 32) -> Tuple[str, str]:
+        """Continue ``prompt`` without and with the contrast direction of ``layer`` (from the last ``probe``
+        call) added at every token, and return the two continuations ``(plain, steered)``. Both are greedy.
+        ``strength`` 1 adds the difference between the labels' means once; a negative one steers towards
+        the first label. The steering is gone again when the call returns.
+
+            lens.probe(reviews, ["positive"] * 8 + ["negative"] * 8)
+            plain, steered = lens.steer_compare("I think the film was", layer=14, strength=4)
+        """
+        reply = self._call("POST", "/lens/steer/compare", {
+            "prompt": _tokens(prompt), "layer": layer, "strength": strength, "max_tokens": max_tokens})
+        return reply["plain"], reply["steered"]
 
     def attribution(self, prompt: Union[str, Sequence[int]], answer: Union[str, int],
                     wrong: Union[str, int, None] = None, position: Optional[int] = None) -> Attribution:

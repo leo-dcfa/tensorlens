@@ -93,6 +93,15 @@ run = lens.generate("The dessert was wonderful", max_tokens=4)
 lens.probe_scores(probe.best_layer, run.prompt_tokens)    # that run read by the probe, token by token
 ```
 
+The same call measures a steering direction at every layer, the second label's mean activation minus the
+first's. Steering with it tests whether the model uses what the probe reads:
+
+```python
+plain, steered = lens.steer_compare("I think the film was", layer=14, strength=4)   # both greedy
+vector = lens.contrast_vector(14)         # the direction itself, [hidden]
+handle = lens.steer(14, vector, scale=4)  # keep it active for every later request
+```
+
 Sites are `resid_pre` (the residual stream entering a layer), `attn_out` and `mlp_out`. A looped model visits
 some layers several times: interventions name a *layer* (optionally `passes=[0, 2]`), traces and activations
 name a *visit*; `lens.visits` lists which layer each visit runs.

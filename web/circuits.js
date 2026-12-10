@@ -35,6 +35,15 @@
     probeSummary: document.getElementById('probe-summary'),
     probeCanvas: document.getElementById('probe-canvas'),
     probeStrip: document.getElementById('probe-strip'),
+    steerBox: document.getElementById('steer-box'),
+    steerSummary: document.getElementById('steer-summary'),
+    steerForm: document.getElementById('steer-form'),
+    steerPrompt: document.getElementById('steer-prompt'),
+    steerStrength: document.getElementById('steer-strength'),
+    steerKeep: document.getElementById('steer-keep'),
+    steerSide: document.getElementById('steer-side'),
+    steerPlain: document.getElementById('steer-plain'),
+    steerSteered: document.getElementById('steer-steered'),
     patchPanel: document.getElementById('patch-panel'),
     patchForm: document.getElementById('patch-form'),
     patchSource: document.getElementById('patch-source'),
@@ -62,6 +71,9 @@
     /// The accuracy curve: `left` and `right` are the room for the axis labels.
     geomB: { width: 560, height: 130, left: 44, right: 12, top: 10, bottom: 22 },
     probeToken: 0,
+    /// The plain continuation on screen and the prompt it is for, so moving the slider reruns one side.
+    steerPlainFor: null,
+    steerToken: 0,
     /// The last attribution, as the server answered it, with the position it is for.
     attribution: null,
     attributionToken: 0,
@@ -653,7 +665,9 @@
           entries: entries,
           labels: labels,
           probe: reply.probe || null,
+          contrast: reply.contrast || null,
         };
+        C.steerPlainFor = null;
         el.captureLayer.max = String(reply.layers.length - 1);
         el.captureLayer.value = String(reply.layers.length - 1);
         el.captureLayer.disabled = false;
@@ -670,12 +684,14 @@
         drawCapture();
         drawProbe();
         loadProbeScores();
+        describeSteer();
       },
       function (error) {
         C.capture = null;
         el.captureSummary.textContent = String(error.message || error);
         drawCapture();
         drawProbe();
+        describeSteer();
       }
     );
   });
@@ -684,6 +700,7 @@
     drawCapture();
     drawProbe();
     loadProbeScores();
+    describeSteer();
   });
 
   // The probe of the prompt set: how often it is right, layer by layer, and the last request read by it.
@@ -791,6 +808,90 @@
       el.probeStrip.textContent = String(error.message || error);
     }
   }
+  // Contrast steering: the difference between the two labels' means, added while the model writes.
+
+  function steerLayer() {
+    return C.capture.layers[Number(el.captureLayer.value)];
+  }
+
+  function describeSteer() {
+    const shown = C.capture;
+    el.steerBox.hidden = !(shown && shown.contrast);
+    if (el.steerBox.hidden) return;
+    const index = Number(el.captureLayer.value);
+    const strength = Number(el.steerStrength.value);
+    const toward = shown.probe.labels[strength < 0 ? 0 : 1];
+    const share = shown.contrast.norm[index] / (shown.contrast.stream_norm[index] || 1);
+    el.steerSummary.textContent = 'layer ' + shown.layers[index] + ' · strength ' + strength +
+      ' towards “' + toward + '” · the direction is ' + Math.round(share * 100) + '% as long as the stream there';
+    el.steerSide.textContent = 'steered towards “' + toward + '”';
+  }
+
+  function showContinuation(target, prompt, text) {
+    target.textContent = '';
+    const lead = document.createElement('b');
+    lead.textContent = prompt;
+    target.append(lead, text);
+  }
+
+  function runSteer() {
+    if (!C.capture || !C.capture.contrast) return;
+    const prompt = el.steerPrompt.value;
+    if (!prompt.trim()) return;
+    const token = (C.steerToken += 1);
+    const layer = steerLayer();
+    const known = C.steerPlainFor === prompt;
+    describeSteer();
+    el.steerSteered.textContent = 'writing…';
+    if (!known) el.steerPlain.textContent = 'writing…';
+    app.apiJson('/lens/steer/compare', {
+      method: 'POST',
+      body: JSON.stringify({
+        prompt: prompt,
+        layer: layer,
+        strength: Number(el.steerStrength.value),
+        max_tokens: 28,
+        steered_only: known,
+      }),
+    }).then(
+      function (reply) {
+        if (token !== C.steerToken) return;
+        if (reply.plain !== null) {
+          showContinuation(el.steerPlain, prompt, reply.plain);
+          C.steerPlainFor = prompt;
+        }
+        showContinuation(el.steerSteered, prompt, reply.steered);
+      },
+      function (error) {
+        if (token !== C.steerToken) return;
+        el.steerSteered.textContent = String(error.message || error);
+      }
+    );
+  }
+  el.steerForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    runSteer();
+  });
+  el.steerStrength.addEventListener('input', describeSteer);
+  el.steerStrength.addEventListener('change', runSteer);
+  el.steerKeep.addEventListener('click', function () {
+    if (!C.capture || !C.capture.contrast) return;
+    const layer = steerLayer();
+    const site = C.capture.site;
+    app.apiJson('/lens/contrast?layer=' + layer).then(function (reply) {
+      return app.addIntervention({
+        kind: 'steer',
+        layer: layer,
+        site: site,
+        direction: { vector: reply.vector },
+        scale: Number(el.steerStrength.value),
+      });
+    }).then(
+      function () { return app.loadInterventions(); },
+      function (error) { app.setStatus(String(error.message || error)); }
+    );
+  });
+
   el.capturePlay.addEventListener('click', function () {
     if (C.captureTimer) return stopCapturePlay();
     el.capturePlay.textContent = 'stop';
