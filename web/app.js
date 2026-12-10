@@ -1097,6 +1097,11 @@
           (entry.factor === 0 ? 'ablate' : 'scale') + ' head ' + entry.head + ' in layer ' + entry.layer +
           (entry.factor === 0 ? '' : ' × ' + entry.factor) + passes
         );
+      case 'scale_feature':
+        return (entry.factor === 0 ? 'remove' : 'scale') + ' feature ' + entry.feature + ' of ' +
+          entry.dictionary + (entry.factor === 0 ? '' : ' × ' + entry.factor);
+      case 'steer_feature':
+        return 'steer along feature ' + entry.feature + ' of ' + entry.dictionary + ' × ' + entry.scale;
       case 'patch':
         return 'patch ' + entry.site + ' in layer ' + entry.layer + ' at position ' + entry.position + passes;
       default:

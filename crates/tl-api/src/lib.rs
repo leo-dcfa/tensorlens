@@ -89,6 +89,9 @@ pub struct ModelInfo {
     /// sweep run between two prompts), `"logits"` (logits of the last request can be read).
     #[serde(default)]
     pub features: Vec<String>,
+    /// The sparse autoencoders loaded for this model.
+    #[serde(default)]
+    pub dictionaries: Vec<DictionaryInfo>,
 }
 
 fn yes() -> bool {
@@ -328,6 +331,21 @@ pub enum Intervention {
         #[serde(default)]
         passes: PassFilter,
     },
+    /// Multiply how strongly one feature of a dictionary (a sparse autoencoder) is present, at every
+    /// position: the feature's activation is read off the dictionary's site, and `factor - 1` times that
+    /// activation times the feature's decoder direction is added. 0 removes the feature, 1 changes nothing.
+    ScaleFeature {
+        dictionary: String,
+        feature: u32,
+        factor: f32,
+    },
+    /// Add `scale` times a feature's decoder direction (a unit vector) at the dictionary's site, at every
+    /// position.
+    SteerFeature {
+        dictionary: String,
+        feature: u32,
+        scale: f32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -503,6 +521,59 @@ pub struct Capture {
     pub values: Vec<f32>,
 }
 
+/// A sparse autoencoder (a dictionary of features) loaded for one site of one layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DictionaryInfo {
+    pub name: String,
+    pub layer: u16,
+    pub site: Site,
+    pub features: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeatureHit {
+    pub feature: u32,
+    pub activation: f32,
+}
+
+/// The features of a dictionary that fire on one token of the most recent request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeatureReading {
+    pub dictionary: String,
+    pub position: u32,
+    /// How many features fire at all.
+    pub active: u32,
+    /// The share of the activation the dictionary rebuilds: 1 minus the squared error over the squared
+    /// length of the (centred) activation.
+    pub explained: f32,
+    /// The strongest, strongest first.
+    pub hits: Vec<FeatureHit>,
+}
+
+/// A text of the corpus on which a feature fires.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeatureExample {
+    pub tokens: Vec<u32>,
+    /// The feature's activation on each token.
+    pub activations: Vec<f32>,
+}
+
+/// What one feature of a dictionary does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeatureDetail {
+    pub dictionary: String,
+    pub feature: u32,
+    /// The tokens whose logits the feature's decoder direction raises most, read straight through the
+    /// final norm's gain and the output rows, with what it adds to each.
+    pub promotes: Vec<(u32, f32)>,
+    /// The tokens it lowers most.
+    pub suppresses: Vec<(u32, f32)>,
+    /// The corpus texts it fires on most, strongest first.
+    pub examples: Vec<FeatureExample>,
+    /// How many texts the corpus holds.
+    pub corpus: u32,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error("invalid request: {0}")]
@@ -601,6 +672,24 @@ pub trait Engine: Send + Sync {
         let _ = request;
         Err(EngineError::Unsupported(
             "this engine does not support attribution patching".to_string(),
+        ))
+    }
+
+    /// The features of `dictionary` that fire at `position` of the most recent request, the `top`
+    /// strongest.
+    fn read_features(&self, dictionary: &str, position: u32, top: u32) -> Result<FeatureReading> {
+        let _ = (dictionary, position, top);
+        Err(EngineError::Unsupported(
+            "this engine has no sparse autoencoders".to_string(),
+        ))
+    }
+
+    /// What one feature does: the tokens it promotes and suppresses and the `top` corpus texts it fires
+    /// on most.
+    fn feature(&self, dictionary: &str, feature: u32, top: u32) -> Result<FeatureDetail> {
+        let _ = (dictionary, feature, top);
+        Err(EngineError::Unsupported(
+            "this engine has no sparse autoencoders".to_string(),
         ))
     }
 

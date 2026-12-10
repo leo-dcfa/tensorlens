@@ -9,14 +9,16 @@ use anyhow::Result as AnyResult;
 use parking_lot::Mutex;
 use tl_api::{
     ActiveIntervention, AttentionPattern, AttributeRequest, Attribution, Capture, CaptureRequest,
-    ChatMessage, Engine, EngineError, GenerateRequest, GenerateSummary, Intervention, KernelSlot,
-    LensEvent, ModelInfo, PassFilter, PatchRequest, PatchResult, Result, Site, SteerDirection,
-    TensorInfo, TensorStats, TokenInfo, VisitInfo, VisitStage,
+    ChatMessage, Engine, EngineError, FeatureDetail, FeatureExample, FeatureHit, FeatureReading,
+    GenerateRequest, GenerateSummary, Intervention, KernelSlot, LensEvent, ModelInfo, PassFilter,
+    PatchRequest, PatchResult, Result, Site, SteerDirection, TensorInfo, TensorStats, TokenInfo,
+    VisitInfo, VisitStage,
 };
 
 use crate::dense::attribute;
 use crate::dense::capture;
 use crate::dense::changes::{self, LayerChange, Sizes};
+use crate::dense::dictionary::{self, Dictionary};
 use crate::dense::grad;
 use crate::dense::model::{DenseModel, DenseState, Forward};
 use crate::dense::patch;
@@ -115,6 +117,8 @@ pub struct DenseEngine {
     name: String,
     stop_ids: Vec<u32>,
     stored_positions: usize,
+    /// The sparse autoencoders found under `sae/` in the model's folder.
+    dictionaries: Vec<Dictionary>,
     state: Mutex<EngineState>,
     next_id: AtomicU64,
 }
@@ -153,8 +157,10 @@ impl DenseEngine {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| model.spec.architecture.to_string());
+        let dictionaries = dictionary::load_all(directory, model.spec.layers, model.spec.hidden);
         Ok(Self {
             stop_ids: vec![model.spec.eos],
+            dictionaries,
             model,
             tokenizer,
             name,
@@ -186,11 +192,55 @@ impl DenseEngine {
             .collect()
     }
 
+    fn dictionary(&self, name: &str) -> Result<&Dictionary> {
+        self.dictionaries
+            .iter()
+            .find(|dictionary| dictionary.name == name)
+            .ok_or_else(|| {
+                let known: Vec<&str> = self
+                    .dictionaries
+                    .iter()
+                    .map(|dictionary| dictionary.name.as_str())
+                    .collect();
+                EngineError::Invalid(if known.is_empty() {
+                    format!(
+                        "{} has no sparse autoencoders: put one under sae/ in its folder",
+                        self.name
+                    )
+                } else {
+                    format!(
+                        "no dictionary is called {name:?}; there is {}",
+                        known.join(", ")
+                    )
+                })
+            })
+    }
+
     /// Reject interventions this model could never apply.
     fn validate(&self, intervention: &Intervention) -> Result<()> {
         let spec = &self.model.spec;
         let invalid = |message: String| Err(EngineError::Invalid(message));
         let (layer, passes) = match intervention {
+            Intervention::ScaleFeature {
+                dictionary,
+                feature,
+                factor: amount,
+            }
+            | Intervention::SteerFeature {
+                dictionary,
+                feature,
+                scale: amount,
+            } => {
+                if !amount.is_finite() {
+                    return invalid(
+                        "a feature's factor or scale must be a finite number".to_string(),
+                    );
+                }
+                self.dictionary(dictionary)?
+                    .part(*feature)
+                    .map_err(|error| EngineError::Invalid(error.to_string()))?;
+                return Ok(());
+            }
             Intervention::AblateExpert { .. } => {
                 return Err(EngineError::Unsupported(
                     "this model has no routed experts to ablate".to_string(),
@@ -311,7 +361,10 @@ impl DenseEngine {
                     return invalid("a patch must hold finite numbers".to_string());
                 }
             }
-            Intervention::AblateExpert { .. } | Intervention::LoopPasses { .. } => {}
+            Intervention::AblateExpert { .. }
+            | Intervention::LoopPasses { .. }
+            | Intervention::ScaleFeature { .. }
+            | Intervention::SteerFeature { .. } => {}
         }
         Ok(())
     }
@@ -328,6 +381,11 @@ impl DenseEngine {
                 head_size: spec.head_size(),
             },
             &|id| self.model.unembedding_row(id),
+            &|name, feature| {
+                self.dictionary(name)
+                    .map_err(|error| anyhow::anyhow!("{error}"))?
+                    .part(feature)
+            },
         )
         .map_err(internal)
     }
@@ -386,6 +444,7 @@ impl Engine for DenseEngine {
             max_context: spec.max_context as u32,
             settings: Vec::new(),
             chat: false,
+            dictionaries: self.dictionaries.iter().map(Dictionary::info).collect(),
             features: [
                 "attention",
                 "heads",
@@ -570,7 +629,90 @@ impl Engine for DenseEngine {
     }
 
     fn patch_estimate(&self, request: &PatchRequest) -> Result<PatchResult> {
+        let scaled = self
+            .state
+            .lock()
+            .interventions
+            .iter()
+            .any(|entry| matches!(entry.intervention, Intervention::ScaleFeature { .. }));
+        if scaled {
+            return Err(EngineError::Unsupported(
+                "attribution patching cannot go through a scaled feature yet: use the exact sweep, \
+                 or remove the feature change"
+                    .to_string(),
+            ));
+        }
         grad::estimate(&self.model, request, &self.compiled()?)
+    }
+
+    fn read_features(&self, dictionary: &str, position: u32, top: u32) -> Result<FeatureReading> {
+        let found = self.dictionary(dictionary)?;
+        let x = self.read_activation(found.layer as u16, found.site, position)?;
+        let activations = found.encode(&x, 1);
+        let mut hits: Vec<FeatureHit> = activations
+            .iter()
+            .enumerate()
+            .filter(|(_, activation)| **activation > 0.0)
+            .map(|(feature, activation)| FeatureHit {
+                feature: feature as u32,
+                activation: *activation,
+            })
+            .collect();
+        let active = hits.len() as u32;
+        hits.sort_by(|a, b| {
+            b.activation
+                .total_cmp(&a.activation)
+                .then(a.feature.cmp(&b.feature))
+        });
+        hits.truncate(top as usize);
+        Ok(FeatureReading {
+            dictionary: found.name.clone(),
+            position,
+            active,
+            explained: found.explained(&x, &activations),
+            hits,
+        })
+    }
+
+    fn feature(&self, dictionary: &str, feature: u32, top: u32) -> Result<FeatureDetail> {
+        let found = self.dictionary(dictionary)?;
+        if feature as usize >= found.features {
+            return Err(EngineError::Invalid(format!(
+                "feature {feature} is out of range, {} has {} features",
+                found.name, found.features
+            )));
+        }
+        // What the decoder direction adds to every logit, read through the final norm's gain (its scale
+        // depends on the stream, so the sizes are relative).
+        let write = found.write_row(feature as usize);
+        let mean = write.iter().sum::<f32>() / write.len() as f32;
+        let seen: Vec<f32> = write
+            .iter()
+            .zip(&self.model.final_norm.weight)
+            .map(|(value, gain)| (value - mean) * gain)
+            .collect();
+        let logits = self.model.unembedding().matmul_nt(&seen, 1);
+        let mut order: Vec<u32> = (0..logits.len() as u32).collect();
+        order.sort_by(|a, b| logits[*b as usize].total_cmp(&logits[*a as usize]));
+        let keep = (top as usize).clamp(1, 32).min(order.len());
+        let pair = |token: &u32| (*token, logits[*token as usize]);
+        let (examples, corpus) = found
+            .examples(&self.model, &self.tokenizer, feature as usize, top as usize)
+            .map_err(internal)?;
+        Ok(FeatureDetail {
+            dictionary: found.name.clone(),
+            feature,
+            promotes: order[..keep].iter().map(pair).collect(),
+            suppresses: order[order.len() - keep..].iter().rev().map(pair).collect(),
+            examples: examples
+                .into_iter()
+                .map(|(tokens, activations)| FeatureExample {
+                    tokens,
+                    activations,
+                })
+                .collect(),
+            corpus: corpus as u32,
+        })
     }
 
     fn attribute(&self, request: &AttributeRequest) -> Result<Attribution> {

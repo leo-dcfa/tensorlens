@@ -265,6 +265,7 @@ impl Engine for Vacant {
             settings: Vec::new(),
             chat: false,
             features: Vec::new(),
+            dictionaries: Vec::new(),
         }
     }
     fn tokenize(&self, _text: &str) -> Result<Vec<TokenInfo>, EngineError> {

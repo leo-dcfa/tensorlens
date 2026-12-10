@@ -175,6 +175,18 @@ The circuit tools, on Pythia and GPT-2 (checked on pythia-70m and pythia-160m):
   correlation between the two. On pythia-1.4b (France into Italy) the estimate takes 1.4 s against 41 s
   and follows the exact sweep at 0.99 on heads and on what attention wrote, 0.94 on what the MLPs wrote
   and 0.86 on the stream, where one patch moves the answer furthest and a straight line fits worst.
+- **Sparse autoencoder features.** A dictionary of features for one layer's activation, each standing for
+  one thing where a neuron mixes several. `serve --model gpt2 --sae gpt2-res-jb-8` fetches a published one
+  (Joseph Bloom's residual-stream autoencoders for GPT-2 small, 24,576 features per layer, layers 0 to 11,
+  pinned and checked like the models); your own, in the SAELens layout, go under `sae/` in the model's
+  folder. `GET /lens/features` (`lens.features(position)`) lists the features firing on a token of the last
+  request, `GET /lens/feature` (`lens.feature(id)`) says what one does: the tokens its direction pushes and
+  the texts of a small built-in corpus it fires on most. `scale_feature` and `steer_feature` are
+  interventions like the others (`lens.ablate_feature(id)`, `lens.steer_feature(id, scale)`). The
+  dashboard's features panel shows all of this for the pinned token, with remove and steer on each feature.
+  On GPT-2 small at layer 8 the dictionary rebuilds 93% of an activation from 63 features on average;
+  feature 1442 fires on "capital" and "city", and adding 60 of it turns "I went for a walk and saw a lot of
+  people" into "saw a city, but it was not a city".
 - **Contrast steering.** The same labelled set gives a direction at every layer: the mean activation of one
   label's prompts minus the other's. `POST /lens/steer/compare` (`lens.steer_compare(prompt, layer,
   strength)`) continues a text without and with that direction added at every token, both greedily, and
@@ -274,11 +286,7 @@ What interpretability researchers use that TensorLens does not have yet, in the 
 for Pythia and GPT-2 first. Visualisation is the point: each item ships with its view in the dashboard, not
 only as an API.
 
-1. **Sparse autoencoder features.** Load published autoencoders, show which features fire on each token, and
-   ablate or steer by feature. The way below the layer level, since single neurons mix several things.
-   *View:* the features firing on the pinned token, each with its top-activating examples and the tokens it
-   promotes; click one to ablate or steer it.
-2. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
+1. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
    between two heads and not only that each matters.
    *View:* a circuit graph: heads as nodes by layer, edges weighted by the measured effect.
 
@@ -287,6 +295,7 @@ only as an API.
     cargo build --release
     ./target/release/tensorlens serve                                      # pythia-70m, dashboard on http://127.0.0.1:8090
     ./target/release/tensorlens serve --model gpt2                         # GPT-2 small, fetched on first use
+    ./target/release/tensorlens serve --model gpt2 --sae gpt2-res-jb-8     # with a sparse autoencoder for layer 8
     ./target/release/tensorlens serve --model /path/to/Inkling-2-Mini
     ./target/release/tensorlens serve --model /path/to/Inkling-2-Mini --model pythia-160m   # choose in the dashboard
     ./target/release/tensorlens generate --model /path/to/Inkling-2-Mini "The capital of France is" --lens 3

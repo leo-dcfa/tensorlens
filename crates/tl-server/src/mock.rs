@@ -208,6 +208,7 @@ fn build_info() -> ModelInfo {
         }],
         chat: true,
         features: Vec::new(),
+        dictionaries: Vec::new(),
     }
 }
 
@@ -1064,6 +1065,11 @@ fn validate(intervention: &Intervention) -> Result<()> {
         Intervention::ScaleHead { .. } | Intervention::Patch { .. } => {
             return Err(EngineError::Unsupported(
                 "the mock engine has no heads to scale and no activations to patch".to_string(),
+            ))
+        }
+        Intervention::ScaleFeature { .. } | Intervention::SteerFeature { .. } => {
+            return Err(EngineError::Unsupported(
+                "the mock engine has no sparse autoencoders".to_string(),
             ))
         }
     }

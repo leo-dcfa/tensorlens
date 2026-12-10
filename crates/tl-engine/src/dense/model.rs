@@ -219,7 +219,7 @@ impl DenseModel {
     }
 
     /// The matrix that turns the final state into logits.
-    fn unembedding(&self) -> &Mat {
+    pub(crate) fn unembedding(&self) -> &Mat {
         self.unembedding.as_ref().unwrap_or(&self.embedding)
     }
 

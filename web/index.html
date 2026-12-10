@@ -116,6 +116,26 @@ Click a head&#x27;s name to switch that head off, then Generate again to see wha
     <div class="canvas-wrap small"><canvas id="attention-canvas"></canvas></div>
   </section>
 
+  <section class="panel" id="features-panel" hidden>
+    <div class="row">
+      <strong><span class="tip" tabindex="0" data-tip="A sparse autoencoder rewrites one layer&#x27;s activation as a sum of a few features out of many thousands. A single neuron mixes several things; a feature tends to stand for one.
+
+On the left are the features that fire on the token pinned in the token flow, strongest first, with the tokens each one pushes the model towards and the text of a small built-in corpus it fires on most. Click one to see more of those texts, with the tokens it fires on tinted.
+
+Remove takes the feature out of the stream at every token; steer adds its direction. Generate again to see what changes. The share rebuilt says how much of the activation the dictionary accounts for: what is left over is not in any feature.
+
+The first token of a text reads poorly: the dictionary was trained on texts that begin with a start token.">features</span></strong>
+      <select id="features-dictionary"></select>
+      <span id="features-title" class="muted">pin a token to see the features that fire on it</span>
+    </div>
+    <div class="features-grid">
+      <div id="features-list" class="features-list"></div>
+      <div id="feature-detail" class="feature-detail">
+        <p class="muted">Click a feature to see what it fires on and what it pushes.</p>
+      </div>
+    </div>
+  </section>
+
   <section class="panel" id="attribution-panel" hidden>
     <div class="row">
       <strong><span class="tip" tabindex="0" data-tip="Direct logit attribution splits an answer&#x27;s score into what each part of the model pushed.

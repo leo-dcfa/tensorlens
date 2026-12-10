@@ -7,6 +7,7 @@
 pub mod attribute;
 pub mod capture;
 pub mod changes;
+pub mod dictionary;
 pub mod engine;
 pub mod grad;
 pub mod model;

@@ -14,6 +14,11 @@
     attentionPanel: document.getElementById('attention-panel'),
     attentionTitle: document.getElementById('attention-title'),
     attentionCanvas: document.getElementById('attention-canvas'),
+    featuresPanel: document.getElementById('features-panel'),
+    featuresDictionary: document.getElementById('features-dictionary'),
+    featuresTitle: document.getElementById('features-title'),
+    featuresList: document.getElementById('features-list'),
+    featureDetail: document.getElementById('feature-detail'),
     attributionPanel: document.getElementById('attribution-panel'),
     attributionTitle: document.getElementById('attribution-title'),
     attributionForm: document.getElementById('attribution-form'),
@@ -79,6 +84,13 @@
     /// The plain continuation on screen and the prompt it is for, so moving the slider reruns one side.
     steerPlainFor: null,
     steerToken: 0,
+    /// The features read for the pinned token, the feature opened beside them, and the dictionaries the
+    /// select was filled with.
+    features: null,
+    featuresToken: 0,
+    feature: null,
+    featureToken: 0,
+    dictionaries: '',
     /// The last attribution, as the server answered it, with the position it is for.
     attribution: null,
     attributionToken: 0,
@@ -1012,6 +1024,237 @@
   el.captureCanvas.addEventListener('mouseleave', hideTip);
 
   // -------------------------------------------------------------------------------------------
+  // Sparse autoencoder features
+  // -------------------------------------------------------------------------------------------
+
+  function dictionaries() {
+    return (S.info && S.info.dictionaries) || [];
+  }
+
+  function chosenDictionary() {
+    const name = el.featuresDictionary.value;
+    return dictionaries().find(function (entry) { return entry.name === name; }) || null;
+  }
+
+  /// The active changes to one feature of the dictionary shown.
+  function featureChanges(feature) {
+    const name = el.featuresDictionary.value;
+    return S.interventions.filter(function (entry) {
+      return (entry.kind === 'scale_feature' || entry.kind === 'steer_feature') &&
+        entry.dictionary === name && entry.feature === feature;
+    });
+  }
+
+  function chips(tokens, down) {
+    const box = document.createElement('div');
+    box.className = 'chips' + (down ? ' down' : '');
+    tokens.forEach(function (token) {
+      const chip = document.createElement('span');
+      chip.textContent = app.displayToken(token);
+      chip.title = (token.logit >= 0 ? '+' : '') + app.fmt(token.logit) + ' on its logit, per unit of the feature';
+      box.append(chip);
+    });
+    return box;
+  }
+
+  /// A corpus text with each token tinted by how strongly the feature fires on it.
+  function exampleLine(example) {
+    const line = document.createElement('p');
+    line.className = 'feature-example';
+    const most = Math.max.apply(null, example.activations.concat([1e-6]));
+    example.tokens.forEach(function (token, index) {
+      const span = document.createElement('span');
+      const strength = example.activations[index] / most;
+      span.textContent = token.text;
+      if (strength > 0.02) {
+        span.style.background = 'rgba(79, 209, 197, ' + (0.12 + 0.6 * strength).toFixed(2) + ')';
+        span.title = 'activation ' + app.fmt(example.activations[index]);
+      }
+      line.append(span);
+    });
+    return line;
+  }
+
+  function exampleText(example) {
+    return example.tokens.map(function (token) { return token.text; }).join('');
+  }
+
+  function drawFeatures() {
+    const shown = C.features;
+    el.featuresList.textContent = '';
+    if (!shown) return;
+    const most = shown.hits.reduce(function (top, hit) { return Math.max(top, hit.activation); }, 1e-6);
+    shown.hits.forEach(function (hit) {
+      const row = document.createElement('div');
+      row.className = 'feature-row' + (C.feature && C.feature.feature === hit.feature ? ' chosen' : '') +
+        (featureChanges(hit.feature).length ? ' changed' : '');
+      const id = document.createElement('span');
+      id.className = 'feature-id';
+      id.textContent = '#' + hit.feature + ' · ' + app.fmt(hit.activation);
+      const bar = document.createElement('span');
+      bar.className = 'feature-bar';
+      bar.style.width = Math.round(60 * hit.activation / most) + 'px';
+      const about = document.createElement('div');
+      about.className = 'feature-about';
+      about.append(chips(hit.promotes, false));
+      const text = document.createElement('span');
+      text.className = 'muted';
+      text.textContent = hit.examples.length ? exampleText(hit.examples[0]) : 'fires on no text of the corpus';
+      about.append(text);
+      row.append(id, bar, about);
+      row.addEventListener('click', function () { openFeature(hit.feature); });
+      el.featuresList.append(row);
+    });
+  }
+
+  async function loadFeatures() {
+    const token = (C.featuresToken += 1);
+    const dictionary = chosenDictionary();
+    const pin = S.selected;
+    if (!dictionary) return;
+    if (!pin || !S.columns[pin.position]) {
+      C.features = null;
+      el.featuresTitle.textContent = 'pin a token to see the features that fire on it';
+      drawFeatures();
+      return;
+    }
+    el.featuresTitle.textContent = 'reading…';
+    try {
+      const reply = await app.apiJson('/lens/features?dictionary=' + encodeURIComponent(dictionary.name) +
+        '&position=' + pin.position + '&top=16');
+      if (token !== C.featuresToken) return;
+      C.features = reply;
+      el.featuresTitle.textContent = dictionary.site + ' of layer ' + dictionary.layer + ' at “' +
+        app.displayToken(S.columns[pin.position].token) + '” · ' + reply.active + ' of ' +
+        dictionary.features + ' features fire · they rebuild ' + app.pct(reply.explained) +
+        ' of the activation' + (pin.position === 0 ? ' · the first token reads poorly' : '');
+      drawFeatures();
+    } catch (error) {
+      if (token !== C.featuresToken) return;
+      C.features = null;
+      el.featuresTitle.textContent = String(error.message || error);
+      drawFeatures();
+    }
+  }
+
+  function changeFeature(feature, body) {
+    const active = featureChanges(feature).filter(function (entry) { return entry.kind === body.kind; });
+    const cleared = Promise.all(active.map(function (entry) { return app.removeIntervention(entry.id); }));
+    const done = body.off
+      ? cleared
+      : cleared.then(function () {
+          return app.apiJson('/lens/interventions', { method: 'POST', body: JSON.stringify(body) });
+        });
+    done.then(
+      function () { return app.loadInterventions(); },
+      function (error) { app.setStatus(String(error.message || error)); }
+    );
+  }
+
+  function drawFeature() {
+    const shown = C.feature;
+    const box = el.featureDetail;
+    box.textContent = '';
+    if (!shown) return;
+    const name = el.featuresDictionary.value;
+    const changes = featureChanges(shown.feature);
+    const removed = changes.some(function (entry) { return entry.kind === 'scale_feature'; });
+    const steered = changes.find(function (entry) { return entry.kind === 'steer_feature'; });
+    const title = document.createElement('strong');
+    title.textContent = 'feature #' + shown.feature;
+    const tools = document.createElement('div');
+    tools.className = 'feature-tools';
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = removed ? 'bring back' : 'remove';
+    remove.title = 'Take this feature out of the stream at every token (or put it back).';
+    remove.addEventListener('click', function () {
+      changeFeature(shown.feature, {
+        kind: 'scale_feature', dictionary: name, feature: shown.feature, factor: 0, off: removed,
+      });
+    });
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = '80';
+    slider.step = '2';
+    slider.value = String(steered ? steered.scale : 0);
+    const amount = document.createElement('span');
+    amount.className = 'muted';
+    const say = function () {
+      amount.textContent = Number(slider.value) === 0 ? 'steer: off' : 'steer: add ' + slider.value + ' × its direction';
+    };
+    say();
+    slider.addEventListener('input', say);
+    slider.addEventListener('change', function () {
+      const scale = Number(slider.value);
+      changeFeature(shown.feature, {
+        kind: 'steer_feature', dictionary: name, feature: shown.feature, scale: scale, off: scale === 0,
+      });
+    });
+    tools.append(remove, slider, amount);
+    box.append(title, tools);
+    const heading = function (text) {
+      const h = document.createElement('h4');
+      h.textContent = text;
+      return h;
+    };
+    box.append(heading('pushes the model towards'), chips(shown.promotes, false));
+    box.append(heading('and away from'), chips(shown.suppresses, true));
+    box.append(heading('fires most on (out of ' + shown.corpus + ' built-in texts)'));
+    if (!shown.examples.length) {
+      const none = document.createElement('p');
+      none.className = 'muted';
+      none.textContent = 'None of the built-in texts makes it fire.';
+      box.append(none);
+    }
+    shown.examples.forEach(function (example) { box.append(exampleLine(example)); });
+  }
+
+  function openFeature(feature) {
+    const token = (C.featureToken += 1);
+    const name = el.featuresDictionary.value;
+    app.apiJson('/lens/feature?dictionary=' + encodeURIComponent(name) + '&feature=' + feature + '&top=8').then(
+      function (reply) {
+        if (token !== C.featureToken) return;
+        C.feature = reply;
+        drawFeature();
+        drawFeatures();
+      },
+      function (error) {
+        if (token !== C.featureToken) return;
+        el.featureDetail.textContent = String(error.message || error);
+      }
+    );
+  }
+
+  /// Fill the dictionary select when the model (and so its dictionaries) changes.
+  function syncDictionaries() {
+    const list = dictionaries();
+    const key = (S.info ? S.info.name : '') + '|' + list.map(function (entry) { return entry.name; }).join(',');
+    el.featuresPanel.hidden = !list.length;
+    if (key === C.dictionaries) return false;
+    C.dictionaries = key;
+    el.featuresDictionary.textContent = '';
+    list.forEach(function (entry) {
+      const option = document.createElement('option');
+      option.value = entry.name;
+      option.textContent = entry.name + ' (' + entry.site + ', layer ' + entry.layer + ')';
+      el.featuresDictionary.append(option);
+    });
+    C.features = null;
+    C.feature = null;
+    drawFeatures();
+    drawFeature();
+    return true;
+  }
+  el.featuresDictionary.addEventListener('change', function () {
+    C.feature = null;
+    drawFeature();
+    loadFeatures();
+  });
+
+  // -------------------------------------------------------------------------------------------
   // Following the rest of the dashboard
   // -------------------------------------------------------------------------------------------
 
@@ -1029,9 +1272,22 @@
       C.attributionToken += 1;
       drawAttribution();
     }
+    const fresh = syncDictionaries();
+    if (kind === 'reset') {
+      C.features = null;
+      C.featuresToken += 1;
+      drawFeatures();
+    }
     if (kind === 'done' || kind === 'select') {
       loadAttention();
       loadAttribution();
+      loadFeatures();
+    } else if (fresh) {
+      loadFeatures();
+    }
+    if (kind === 'interventions') {
+      drawFeatures();
+      drawFeature();
     }
     if (kind === 'done') loadProbeScores();
     if (kind === 'interventions') {

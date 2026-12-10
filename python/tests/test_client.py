@@ -345,5 +345,66 @@ class CircuitTest(unittest.TestCase):
         self.assertAlmostEqual(float(paris - rome), float(result.grids["resid_pre"][3, 3]), delta=2e-2)
 
 
+GPT2 = ROOT / "models" / "gpt2"
+DICTIONARY = "gpt2-res-jb-8"
+
+
+@unittest.skipUnless(BINARY.exists() and (GPT2 / "sae" / DICTIONARY / "cfg.json").exists(),
+                     f"no engine binary at {BINARY} or no dictionary {DICTIONARY} under {GPT2}")
+class FeatureTest(unittest.TestCase):
+    """Sparse autoencoder features, against GPT-2 small and its published layer-8 dictionary."""
+
+    @classmethod
+    def setUpClass(cls):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        cls.server = subprocess.Popen(
+            [str(BINARY), "serve", "--model", str(GPT2), "--port", str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        cls.lens = tensorlens.Client(f"http://127.0.0.1:{port}")
+        for _ in range(400):
+            try:
+                cls.lens.info
+                return
+            except tensorlens.TensorlensError:
+                time.sleep(0.05)
+        cls.tearDownClass()
+        raise RuntimeError("the engine did not start")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.terminate()
+        cls.server.wait(timeout=10)
+
+    def test_features_can_be_read_removed_and_steered(self):
+        self.assertEqual([entry["name"] for entry in self.lens.info["dictionaries"]], [DICTIONARY])
+        prompt = "The Eiffel Tower is in Paris, the capital of"
+        run = self.lens.generate(prompt, max_tokens=1)
+        last = run.prompt_tokens - 1
+        reading = self.lens.features(last, top=5)
+        self.assertEqual(len(reading["hits"]), 5)
+        self.assertGreater(reading["explained"], 0.7)
+        self.assertLess(reading["active"], 300)
+        top = reading["hits"][0]
+        self.assertTrue(top["promotes"] and top["examples"])
+        detail = self.lens.feature(top["feature"], top=3)
+        self.assertEqual(detail["feature"], top["feature"])
+        for example in detail["examples"]:
+            self.assertEqual(len(example["tokens"]), len(example["activations"]))
+        with self.lens.ablate_feature(top["feature"]):
+            self.lens.generate(prompt, max_tokens=1)
+            after = {hit["feature"]: hit["activation"] for hit in self.lens.features(last, top=64)["hits"]}
+            self.assertLess(after.get(top["feature"], 0.0), 0.25 * top["activation"])
+        other = reading["hits"][4]
+        with self.lens.steer_feature(other["feature"], 30.0):
+            self.lens.generate(prompt, max_tokens=1)
+            self.assertEqual(self.lens.features(last, top=1)["hits"][0]["feature"], other["feature"])
+        self.assertEqual(self.lens.interventions(), [])
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.feature(10 ** 6)
+
+
 if __name__ == "__main__":
     unittest.main()

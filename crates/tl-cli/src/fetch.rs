@@ -29,6 +29,8 @@ pub struct Known {
     /// How many bytes of memory a stored weight byte takes once loaded: 2 for f16 weights (held as f32), 1
     /// for f32 ones.
     widening: u64,
+    /// The folder of the repository the files are in, with its trailing slash; empty for its root.
+    folder: &'static str,
     files: &'static [File],
 }
 
@@ -46,6 +48,7 @@ pub const KNOWN: [Known; 9] = [
         revision: "a39f36b100fe8a5377810d56c3f4789b9c53ac42",
         licence: "Apache-2.0",
         widening: 2,
+        folder: "",
         files: &[
             File {
                 name: "config.json",
@@ -66,6 +69,7 @@ pub const KNOWN: [Known; 9] = [
         revision: "50f5173d932e8e61f858120bcb800b97af589f46",
         licence: "Apache-2.0",
         widening: 2,
+        folder: "",
         files: &[
             File {
                 name: "config.json",
@@ -86,6 +90,7 @@ pub const KNOWN: [Known; 9] = [
         revision: "9879c9b5f8bea9051dcb0e68dff21493d67e9d4f",
         licence: "Apache-2.0",
         widening: 2,
+        folder: "",
         files: &[
             File {
                 name: "config.json",
@@ -106,6 +111,7 @@ pub const KNOWN: [Known; 9] = [
         revision: "f73d7dcc545c8bd326d8559c8ef84ffe92fea6b2",
         licence: "Apache-2.0",
         widening: 2,
+        folder: "",
         files: &[
             File {
                 name: "config.json",
@@ -126,6 +132,7 @@ pub const KNOWN: [Known; 9] = [
         revision: "fedc38a16eea3bd36a96b906d78d11d2ce18ed79",
         licence: "Apache-2.0",
         widening: 2,
+        folder: "",
         files: &[
             File {
                 name: "config.json",
@@ -146,6 +153,7 @@ pub const KNOWN: [Known; 9] = [
         revision: "2a259cdd96a4beb1cdf467512e3904197345f6a9",
         licence: "Apache-2.0",
         widening: 2,
+        folder: "",
         files: &[
             File {
                 name: "config.json",
@@ -166,6 +174,7 @@ pub const KNOWN: [Known; 9] = [
         revision: "c0e3eee36dc47af0c49f361c74cfe459c09f7f23",
         licence: "Apache-2.0",
         widening: 2,
+        folder: "",
         files: &[
             File {
                 name: "config.json",
@@ -196,6 +205,7 @@ pub const KNOWN: [Known; 9] = [
         revision: "bb1e3e710cdf6b524461d543cfb5ba773f0a81b6",
         licence: "Apache-2.0",
         widening: 2,
+        folder: "",
         files: &[
             File {
                 name: "config.json",
@@ -231,6 +241,7 @@ pub const KNOWN: [Known; 9] = [
         revision: "607a30d783dfa663caf39e06633721c8d4cfcd7e",
         licence: "MIT",
         widening: 1,
+        folder: "",
         files: &[
             File {
                 name: "config.json",
@@ -251,6 +262,169 @@ pub const KNOWN: [Known; 9] = [
     },
 ];
 
+/// A sparse autoencoder TensorLens knows how to fetch, and the model it reads.
+pub struct KnownDictionary {
+    model: &'static str,
+    known: Known,
+}
+
+macro_rules! res_jb {
+    ($name:literal, $folder:literal, $config:literal, $config_bytes:literal, $weights:literal) => {
+        KnownDictionary {
+            model: "gpt2",
+            known: Known {
+                name: $name,
+                repository: "jbloom/GPT2-Small-SAEs-Reformatted",
+                revision: "57d08a4fd333fbf18caf3fbea63ceeb88e2f50d9",
+                licence: "MIT",
+                widening: 1,
+                folder: $folder,
+                files: &[
+                    File {
+                        name: "cfg.json",
+                        sha256: $config,
+                        bytes: $config_bytes,
+                    },
+                    File {
+                        name: "sae_weights.safetensors",
+                        sha256: $weights,
+                        bytes: 151_096_640,
+                    },
+                ],
+            },
+        }
+    };
+}
+
+/// Joseph Bloom's residual-stream autoencoders for GPT-2 small: 24,576 features on the stream entering
+/// each of the twelve layers.
+pub const DICTIONARIES: [KnownDictionary; 12] = [
+    res_jb!(
+        "gpt2-res-jb-0",
+        "blocks.0.hook_resid_pre/",
+        "e19f1315083b38ce0b31ed0004e3dc64fb3029b8999e6610f7ecfceccd489f7f",
+        1274,
+        "0f59f9b8baa40b8ae042b731f801b41115e3aea38bb12d9ec304fd323e32c0a5"
+    ),
+    res_jb!(
+        "gpt2-res-jb-1",
+        "blocks.1.hook_resid_pre/",
+        "a1210a9004af5a03dc37bf404e2b3642daf94f9554d0682810def8c15c1ee169",
+        1274,
+        "f28edd189f39a566af489bf86b340e799d8297adb57bb78220ca664b60aa1830"
+    ),
+    res_jb!(
+        "gpt2-res-jb-2",
+        "blocks.2.hook_resid_pre/",
+        "5162408a2c4a3230befb9aeb455cf2e614d6e9d4742efbe7f633f86b6d21c2c7",
+        1274,
+        "57aae3d13394d8ecfc6950fb4d40e45cabf6ebc871f3cc52845742e5d6ffb979"
+    ),
+    res_jb!(
+        "gpt2-res-jb-3",
+        "blocks.3.hook_resid_pre/",
+        "b5c12ef2bf0e4ff4b4c4be28d1221deac94165b672683d14991b9dba46e0e2ee",
+        1274,
+        "dd8148397ada4fd6fd189668a83c3719edfc869fc6064196c8fa85c6bafd6b65"
+    ),
+    res_jb!(
+        "gpt2-res-jb-4",
+        "blocks.4.hook_resid_pre/",
+        "212082867cf85ab5cac8e6ab72db0af0c217a850c48073f341948c3bb168a5ed",
+        1274,
+        "7f27352d2d3b4d7a619c33a02fab455101623d1a6b4925e642dfbe32e47f1e2c"
+    ),
+    res_jb!(
+        "gpt2-res-jb-5",
+        "blocks.5.hook_resid_pre/",
+        "36a3f406af216257f53b99e7f58e5f12e283adef0762defd8974d9b4657d1960",
+        1274,
+        "e884d76a089658fbd5ce2cd25f5579c4fa0b09a361fb3ee9b2641e54aed8d126"
+    ),
+    res_jb!(
+        "gpt2-res-jb-6",
+        "blocks.6.hook_resid_pre/",
+        "ac362df90ad640a8e78def8d4f595cbc7c67c049f06698ca3b5cc5a9f5adb873",
+        1274,
+        "3ff899406a9fb3c33aebca365d6a8065a2f48eba9cef699543fb8602abe207be"
+    ),
+    res_jb!(
+        "gpt2-res-jb-7",
+        "blocks.7.hook_resid_pre/",
+        "93d39f5eefeb5c254bf45c871fddc9527619d3626eeb0bd015e5f7330945f88e",
+        1274,
+        "47bfb75008fdd7ebf068044c0c3a212606aaa3f5dc05f1d1a7cffe502002c0b6"
+    ),
+    res_jb!(
+        "gpt2-res-jb-8",
+        "blocks.8.hook_resid_pre/",
+        "f8c690c02ea3e1a29713748dd3922404fe59310cafaab6e376b4526b5f69c12c",
+        1274,
+        "d46a41aa7a9e0475c135e41dde0cb3d8510528ce3140568a18a0e29d3a624d8b"
+    ),
+    res_jb!(
+        "gpt2-res-jb-9",
+        "blocks.9.hook_resid_pre/",
+        "c6d4f121d8237a8fb4525d27d91b365dc5d83c9d97c727aca0bf4b975b38cce5",
+        1274,
+        "beee562c3fee612b76c0e79994d45b82780c2055cfa1305d2644b598d49efec7"
+    ),
+    res_jb!(
+        "gpt2-res-jb-10",
+        "blocks.10.hook_resid_pre/",
+        "3432e32c397847fdd2605642d857e6e316efb7874ada708f27d36ea21819521d",
+        1277,
+        "8039df054735de8291683f77557913ad67cae327ea7a0f0e6a10e9bbe3ec1d0f"
+    ),
+    res_jb!(
+        "gpt2-res-jb-11",
+        "blocks.11.hook_resid_pre/",
+        "56d449043307ff43f58dd1bb999e8dda53935a767a2dcbaaa4b61974b42ffe3b",
+        1277,
+        "1cb4a926a342336734e12452c9eba94663b9b4855494a9ebebaba7ea104f89e6"
+    ),
+];
+
+pub fn known_dictionaries() -> String {
+    "gpt2-res-jb-0 to gpt2-res-jb-11 (for gpt2)".to_string()
+}
+
+/// The model a fetchable dictionary reads, when `name` is one.
+pub fn dictionary_model(name: &str) -> Option<&'static str> {
+    DICTIONARIES
+        .iter()
+        .find(|entry| entry.known.name == name)
+        .map(|entry| entry.model)
+}
+
+/// Make sure the dictionary `name` is under `sae/` in `model_folder`, downloading and checking it first
+/// when it is not.
+pub fn resolve_dictionary(name: &str, model_folder: &Path) -> Result<PathBuf, String> {
+    let Some(entry) = DICTIONARIES.iter().find(|entry| entry.known.name == name) else {
+        return Err(format!(
+            "{name:?} is not a dictionary TensorLens can fetch ({}); to use your own, put its folder \
+             under sae/ in the model's folder",
+            known_dictionaries()
+        ));
+    };
+    let folder = model_folder.join("sae").join(name);
+    if is_complete(&entry.known, &folder) {
+        return Ok(folder);
+    }
+    if offline() {
+        return Err(format!(
+            "{name} is not in {} and TENSORLENS_OFFLINE forbids downloading it",
+            folder.display()
+        ));
+    }
+    download(&entry.known, &folder)?;
+    Ok(folder)
+}
+
+fn offline() -> bool {
+    std::env::var_os("TENSORLENS_OFFLINE").is_some_and(|value| !value.is_empty() && value != "0")
+}
+
 impl Known {
     fn total(&self) -> u64 {
         self.files.iter().map(|file| file.bytes).sum()
@@ -258,8 +432,8 @@ impl Known {
 
     fn url(&self, file: &File) -> String {
         format!(
-            "https://huggingface.co/{}/resolve/{}/{}",
-            self.repository, self.revision, file.name
+            "https://huggingface.co/{}/resolve/{}/{}{}",
+            self.repository, self.revision, self.folder, file.name
         )
     }
 }
@@ -336,8 +510,7 @@ pub fn resolve(model: Option<&str>) -> Result<PathBuf, String> {
     if is_complete(known, &folder) {
         return Ok(folder);
     }
-    if std::env::var_os("TENSORLENS_OFFLINE").is_some_and(|value| !value.is_empty() && value != "0")
-    {
+    if offline() {
         return Err(format!(
             "{} is not in {} and TENSORLENS_OFFLINE forbids downloading it",
             known.name,

@@ -25,6 +25,26 @@ pub enum Op {
         start: usize,
         values: Vec<f32>,
     },
+    /// Change how strongly a dictionary feature is present, at every position: with the feature's
+    /// activation `a = relu(read . x + bias)`, add `gain * a * write`. A gain of -1 removes the feature.
+    Feature {
+        read: Vec<f32>,
+        bias: f32,
+        write: Vec<f32>,
+        gain: f32,
+    },
+}
+
+/// One feature of a dictionary, as an intervention needs it.
+#[derive(Debug, Clone)]
+pub struct FeaturePart {
+    pub layer: usize,
+    pub site: Site,
+    /// What the feature reads: its activation is `relu(read . x + bias)`.
+    pub read: Vec<f32>,
+    pub bias: f32,
+    /// What the feature writes, a unit vector in most dictionaries.
+    pub write: Vec<f32>,
 }
 
 impl Op {
@@ -55,6 +75,22 @@ impl Op {
                     values[row..row + replacement.len()].copy_from_slice(replacement);
                 }
             }
+            Op::Feature {
+                read,
+                bias,
+                write,
+                gain,
+            } => {
+                for row in values.chunks_exact_mut(width) {
+                    let activation =
+                        read.iter().zip(row.iter()).map(|(r, v)| r * v).sum::<f32>() + bias;
+                    if activation > 0.0 {
+                        for (value, w) in row.iter_mut().zip(write) {
+                            *value += gain * activation * w;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -63,7 +99,9 @@ impl Op {
     fn pull_back(&self, grad: &mut [f32], rows: usize, width: usize, offset: usize) {
         match self {
             Op::Scale { .. } => self.apply(grad, rows, width, offset),
-            Op::Add(_) => {}
+            // The engine refuses a backward pass while a feature change is active: the gradient through
+            // one needs the activation it read, which a recorded run does not keep.
+            Op::Add(_) | Op::Feature { .. } => {}
             Op::Set {
                 position,
                 start,
@@ -83,6 +121,7 @@ impl Op {
             Op::Scale { factor, len, .. } => *len > 0 && (*factor - 1.0).abs() > f32::EPSILON,
             Op::Add(direction) => direction.iter().any(|value| *value != 0.0),
             Op::Set { .. } => true,
+            Op::Feature { gain, .. } => *gain != 0.0,
         }
     }
 }
@@ -162,9 +201,41 @@ pub fn compile(
     active: &[ActiveIntervention],
     sizes: Sizes,
     unembedding_row: &dyn Fn(u32) -> Result<Vec<f32>>,
+    feature: &dyn Fn(&str, u32) -> Result<FeaturePart>,
 ) -> Result<Vec<Option<LayerChange>>> {
     let mut compiled: Vec<Option<LayerChange>> = vec![None; sizes.layers];
     for entry in active {
+        // A feature change lives where its dictionary does.
+        let on_feature = match &entry.intervention {
+            Intervention::ScaleFeature {
+                dictionary,
+                feature: index,
+                factor,
+            } => Some((feature(dictionary, *index)?, Some(*factor - 1.0), 0.0)),
+            Intervention::SteerFeature {
+                dictionary,
+                feature: index,
+                scale,
+            } => Some((feature(dictionary, *index)?, None, *scale)),
+            _ => None,
+        };
+        if let Some((part, gain, scale)) = on_feature {
+            if part.layer >= sizes.layers {
+                continue;
+            }
+            let slot = compiled[part.layer].get_or_insert_with(LayerChange::default);
+            let op = match gain {
+                Some(gain) => Op::Feature {
+                    read: part.read,
+                    bias: part.bias,
+                    write: part.write,
+                    gain,
+                },
+                None => Op::Add(part.write.iter().map(|value| value * scale).collect()),
+            };
+            push(slot, part.site, op);
+            continue;
+        }
         let (layer, passes) = match &entry.intervention {
             Intervention::ScaleDim { layer, passes, .. }
             | Intervention::ScaleSublayer { layer, passes, .. }
@@ -172,7 +243,10 @@ pub fn compile(
             | Intervention::ScaleHead { layer, passes, .. }
             | Intervention::Patch { layer, passes, .. } => (*layer as usize, passes),
             // A dense model has neither experts nor a loop; the engine refuses these when they are added.
-            Intervention::AblateExpert { .. } | Intervention::LoopPasses { .. } => continue,
+            Intervention::AblateExpert { .. }
+            | Intervention::LoopPasses { .. }
+            | Intervention::ScaleFeature { .. }
+            | Intervention::SteerFeature { .. } => continue,
         };
         // Every layer runs once, as pass 0.
         let selected = match passes {
@@ -261,7 +335,10 @@ pub fn compile(
                     },
                 );
             }
-            Intervention::AblateExpert { .. } | Intervention::LoopPasses { .. } => {}
+            Intervention::AblateExpert { .. }
+            | Intervention::LoopPasses { .. }
+            | Intervention::ScaleFeature { .. }
+            | Intervention::SteerFeature { .. } => {}
         }
     }
     Ok(compiled)
@@ -327,7 +404,8 @@ mod tests {
             width: 8,
             head_size: 2,
         };
-        let compiled = compile(&active, sizes, &|_| unreachable!()).unwrap();
+        let compiled =
+            compile(&active, sizes, &|_| unreachable!(), &|_, _| unreachable!()).unwrap();
         assert!(compiled[0].is_none());
         let change = compiled[1].as_ref().unwrap();
         let mut mix = vec![1.0f32; 8];
@@ -353,7 +431,8 @@ mod tests {
             width: 4,
             head_size: 2,
         };
-        let compiled = compile(&active, sizes, &|_| unreachable!()).unwrap();
+        let compiled =
+            compile(&active, sizes, &|_| unreachable!(), &|_, _| unreachable!()).unwrap();
         let change = compiled[0].as_ref().unwrap();
         assert!(change.touches(3) && !change.touches(2));
     }

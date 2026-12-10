@@ -284,6 +284,7 @@ impl Engine for InklingEngine {
             max_context: MAX_CONTEXT,
             settings: self.settings(),
             chat: true,
+            dictionaries: Vec::new(),
             features: Vec::new(),
         }
     }
@@ -718,6 +719,11 @@ fn validate(intervention: &Intervention, config: &ModelConfig) -> Result<()> {
         Intervention::Patch { .. } => {
             return Err(EngineError::Unsupported(
                 "patching an activation is not available for this model yet".to_string(),
+            ))
+        }
+        Intervention::ScaleFeature { .. } | Intervention::SteerFeature { .. } => {
+            return Err(EngineError::Unsupported(
+                "this model has no sparse autoencoders".to_string(),
             ))
         }
     }

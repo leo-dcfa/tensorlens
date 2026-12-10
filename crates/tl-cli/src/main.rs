@@ -53,6 +53,11 @@ enum Command {
         /// are offered too.
         #[arg(long, env = "TENSORLENS_MODEL", value_delimiter = ',')]
         model: Vec<String>,
+        /// A sparse autoencoder to fetch for one of the models: gpt2-res-jb-0 to gpt2-res-jb-11 (the
+        /// residual stream entering each layer of gpt2). Repeat for several. Your own dictionaries need
+        /// no flag: put their folders under sae/ in the model's folder.
+        #[arg(long, value_delimiter = ',')]
+        sae: Vec<String>,
         /// Serve the deterministic mock engine instead of a real model.
         #[arg(long)]
         mock: bool,
@@ -120,6 +125,7 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Serve {
             model,
+            sae,
             mock,
             host,
             port,
@@ -129,6 +135,7 @@ fn main() -> ExitCode {
             backend,
         } => run_serve(
             model,
+            sae,
             mock,
             host,
             port,
@@ -188,9 +195,34 @@ fn load_engine(
     Ok(engine)
 }
 
+/// Fetch the dictionaries named with `--sae` into the folders of the models they read. A model reads a
+/// dictionary when its folder is called what the dictionary's model is.
+fn fetch_dictionaries(names: &[String], models: &[String]) -> Result<(), String> {
+    for name in names {
+        let Some(wanted) = fetch::dictionary_model(name) else {
+            return Err(format!(
+                "{name:?} is not a dictionary TensorLens can fetch ({})",
+                fetch::known_dictionaries()
+            ));
+        };
+        let spec = models
+            .iter()
+            .find(|spec| {
+                Path::new(spec.as_str())
+                    .file_name()
+                    .is_some_and(|folder| folder == wanted)
+            })
+            .ok_or_else(|| format!("{name} reads {wanted}: serve it too, with --model {wanted}"))?;
+        let folder = fetch::resolve(Some(spec))?;
+        fetch::resolve_dictionary(name, &folder)?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_serve(
     model: Vec<String>,
+    sae: Vec<String>,
     mock: bool,
     host: String,
     port: u16,
@@ -202,6 +234,10 @@ fn run_serve(
     let models = if mock {
         Models::single(Arc::new(tl_server::mock::MockEngine::new()))
     } else {
+        if let Err(message) = fetch_dictionaries(&sae, &model) {
+            eprintln!("{message}");
+            return ExitCode::FAILURE;
+        }
         let first = model.first().cloned();
         let engine = match load_engine(first.as_deref(), expert_cache_gib, backend.clone()) {
             Ok(engine) => engine,

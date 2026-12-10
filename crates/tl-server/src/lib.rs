@@ -5,6 +5,7 @@
 //! runs. The dashboard is embedded in the binary, so the server needs no working directory.
 
 mod error;
+mod features;
 pub mod mock;
 pub mod models;
 mod openai;
@@ -63,6 +64,8 @@ pub fn router(state: AppState) -> Router {
         .route("/lens/attribute", post(routes::attribute))
         .route("/lens/capture", post(routes::capture))
         .route("/lens/probe/scores", get(routes::probe_scores))
+        .route("/lens/features", get(features::reading))
+        .route("/lens/feature", get(features::detail))
         .route("/lens/contrast", get(steer::vector))
         .route("/lens/steer/compare", post(steer::compare))
         .route(

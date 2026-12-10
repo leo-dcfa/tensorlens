@@ -104,6 +104,18 @@ vector = lens.contrast_vector(14)         # the direction itself, [hidden]
 handle = lens.steer(14, vector, scale=4)  # keep it active for every later request
 ```
 
+With a sparse autoencoder loaded (`serve --model gpt2 --sae gpt2-res-jb-8`), a token's activation reads as
+a few features, and a feature can be removed or steered like any other intervention:
+
+```python
+run = lens.generate("The Eiffel Tower is in Paris, the capital of", max_tokens=1)
+reading = lens.features(run.prompt_tokens - 1)     # the features firing on the last token, strongest first
+top = reading["hits"][0]                           # feature, activation, promotes, examples
+lens.feature(top["feature"])                       # what it pushes and the corpus texts it fires on most
+with lens.ablate_feature(top["feature"]):          # or lens.steer_feature(id, scale)
+    lens.generate("The Eiffel Tower is in Paris, the capital of", max_tokens=1)
+```
+
 Sites are `resid_pre` (the residual stream entering a layer), `attn_out` and `mlp_out`. A looped model visits
 some layers several times: interventions name a *layer* (optionally `passes=[0, 2]`), traces and activations
 name a *visit*; `lens.visits` lists which layer each visit runs.

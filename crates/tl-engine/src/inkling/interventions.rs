@@ -125,6 +125,8 @@ pub fn compile(
             Intervention::LoopPasses { .. }
                 | Intervention::ScaleHead { .. }
                 | Intervention::Patch { .. }
+                | Intervention::ScaleFeature { .. }
+                | Intervention::SteerFeature { .. }
         ) {
             continue;
         }
@@ -136,7 +138,9 @@ pub fn compile(
                 Intervention::Steer { layer: l, .. } => *l as usize == layer,
                 Intervention::LoopPasses { .. }
                 | Intervention::ScaleHead { .. }
-                | Intervention::Patch { .. } => false,
+                | Intervention::Patch { .. }
+                | Intervention::ScaleFeature { .. }
+                | Intervention::SteerFeature { .. } => false,
             };
             if !target {
                 continue;
@@ -148,7 +152,9 @@ pub fn compile(
                 Intervention::Steer { passes, .. } => passes,
                 Intervention::LoopPasses { .. }
                 | Intervention::ScaleHead { .. }
-                | Intervention::Patch { .. } => &PassFilter::All,
+                | Intervention::Patch { .. }
+                | Intervention::ScaleFeature { .. }
+                | Intervention::SteerFeature { .. } => &PassFilter::All,
             };
             if !pass_matches(passes_filter, pass) {
                 continue;
@@ -204,7 +210,9 @@ pub fn compile(
                 }
                 Intervention::LoopPasses { .. }
                 | Intervention::ScaleHead { .. }
-                | Intervention::Patch { .. } => {}
+                | Intervention::Patch { .. }
+                | Intervention::ScaleFeature { .. }
+                | Intervention::SteerFeature { .. } => {}
             }
         }
     }

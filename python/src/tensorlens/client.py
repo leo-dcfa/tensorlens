@@ -428,6 +428,45 @@ class Client:
         """Switch one attention head off."""
         return self.scale_head(layer, head, 0.0, passes)
 
+    def _dictionary(self, dictionary: Optional[str]) -> str:
+        if dictionary is not None:
+            return dictionary
+        names = [entry["name"] for entry in self.info.get("dictionaries", [])]
+        if len(names) != 1:
+            raise TensorlensError(
+                "name a dictionary: " + ", ".join(names) if names
+                else "the model has no sparse autoencoders loaded")
+        return names[0]
+
+    def features(self, position: int, dictionary: Optional[str] = None, top: int = 16) -> Dict[str, Any]:
+        """The features of a sparse autoencoder that fire at ``position`` of the engine's most recent
+        request, strongest first: ``hits`` (each with ``feature``, ``activation``, the tokens it
+        ``promotes`` and the corpus text it fires on most), ``active`` (how many fire) and ``explained``
+        (the share of the activation the dictionary rebuilds). ``dictionary`` may be left out when the
+        model has one; ``lens.info["dictionaries"]`` lists them."""
+        return self._call("GET", "/lens/features", query={
+            "dictionary": self._dictionary(dictionary), "position": position, "top": top})
+
+    def feature(self, feature: int, dictionary: Optional[str] = None, top: int = 8) -> Dict[str, Any]:
+        """One feature: the tokens its direction ``promotes`` and ``suppresses``, and the ``examples`` of
+        the engine's built-in corpus it fires on most (tokens with the activation on each)."""
+        return self._call("GET", "/lens/feature", query={
+            "dictionary": self._dictionary(dictionary), "feature": feature, "top": top})
+
+    def scale_feature(self, feature: int, factor: float, dictionary: Optional[str] = None) -> Handle:
+        """Multiply how strongly one feature is present, at every position (0 removes it)."""
+        return self._add({"kind": "scale_feature", "dictionary": self._dictionary(dictionary),
+                          "feature": feature, "factor": factor})
+
+    def ablate_feature(self, feature: int, dictionary: Optional[str] = None) -> Handle:
+        """Take one feature out of the stream."""
+        return self.scale_feature(feature, 0.0, dictionary)
+
+    def steer_feature(self, feature: int, scale: float, dictionary: Optional[str] = None) -> Handle:
+        """Add ``scale`` times a feature's decoder direction at its dictionary's site, at every position."""
+        return self._add({"kind": "steer_feature", "dictionary": self._dictionary(dictionary),
+                          "feature": feature, "scale": scale})
+
     def patch(self, layer: int, position: int, values: Union[np.ndarray, Sequence[float]],
               site: str = "resid_pre", passes: Passes = None) -> Handle:
         """Replace a site's activation at one token position by ``values`` (length ``hidden_size``).

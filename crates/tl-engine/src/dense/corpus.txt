@@ -1,0 +1,182 @@
+The capital of France is Paris, and the capital of Italy is Rome.
+Tokyo is the largest city in Japan, with more than thirteen million people.
+The river Nile flows north through Egypt and into the Mediterranean Sea.
+She flew from London to New York on Monday and came back on Friday.
+Mount Everest, on the border of Nepal and China, is the highest mountain on Earth.
+Brazil, Argentina and Chile are all countries in South America.
+The train from Berlin to Munich takes about four hours.
+Australia is both a country and a continent, and its capital is Canberra.
+The Sahara is the largest hot desert in the world.
+Canada shares a long border with the United States.
+On 4 July 1776 the United States declared its independence.
+The meeting is on Tuesday, March 3rd, at 10:30 in the morning.
+World War II ended in 1945, six years after it began.
+In 1969 two men walked on the Moon for the first time.
+The shop opens at 9 am and closes at 5 pm, except on Sundays.
+He was born in 1987 and graduated in 2009.
+The ticket costs $25, or $40 for two.
+Sales rose by 12% in the first quarter and fell by 3% in the second.
+There are 60 seconds in a minute and 24 hours in a day.
+Two plus two is four, and three times three is nine.
+The recipe needs 200 grams of flour, two eggs and a pinch of salt.
+One, two, three, four, five, six, seven, eight, nine, ten.
+January, February, March, April, May, June, July, August.
+Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday.
+The first, second and third prizes went to red, green and blue.
+My phone number is 555-0142 and my room number is 317.
+When Mary and John went to the store, John gave a drink to Mary.
+After the lecture, Sarah thanked Professor Miller for his help.
+Dr. Chen told the patient that she would recover in a few weeks.
+Tom said that he was tired, so he went to bed early.
+Alice handed the keys to Bob because he had lost his own.
+The teacher asked the students to open their books.
+My sister and her husband live with their two children in Leeds.
+The king gave his crown to the queen and left the room.
+Mr. Smith and Mrs. Jones were both late for the meeting.
+The boy kicked the ball and it rolled under the car.
+"Where are you going?" she asked. "Home," he said.
+"I can't believe it," said Emma. "Neither can I," replied Jack.
+"Please sit down," the doctor said, "and tell me what happened."
+He shouted, "Stop!" but the driver did not hear him.
+I loved every minute of it. The film was wonderful.
+I hated every minute of it. The film was terrible.
+The food was delicious and the staff were friendly and kind.
+The service was slow, the room was dirty and the bed was awful.
+What a beautiful day! The sun is shining and the birds are singing.
+I am so sorry for your loss. He was a good man.
+She was furious when she found out that he had lied to her.
+The children laughed and clapped as the clown fell over again.
+He felt nervous before the exam, but relieved when it was over.
+Thank you so much for the lovely gift. It was very kind of you.
+Water boils at 100 degrees Celsius and freezes at zero.
+The Earth goes around the Sun once a year.
+Plants use sunlight, water and carbon dioxide to make sugar and oxygen.
+DNA carries the genetic instructions of every living thing.
+An electron has a negative charge and a proton has a positive one.
+The heart pumps blood through the arteries and the veins.
+Light travels at about 300,000 kilometres per second.
+Iron, copper and gold are metals; oxygen and nitrogen are gases.
+The patient was given antibiotics to treat the infection.
+Vaccines train the immune system to recognise a virus.
+The derivative of x squared is 2x, and its integral is x cubed over three.
+A triangle has three sides and a square has four.
+If x + 3 = 7, then x = 4.
+The probability of two heads in a row is one in four.
+A prime number can be divided only by one and by itself.
+def add(a, b):
+    return a + b
+for i in range(10):
+    print(i)
+if (x > 0) { return x; } else { return -x; }
+import numpy as np
+x = np.zeros((3, 4))
+SELECT name, age FROM users WHERE age > 30 ORDER BY name;
+function greet(name) { console.log("Hello, " + name); }
+git commit -m "Fix the login bug" && git push origin main
+<div class="header"><a href="https://example.com">Home</a></div>
+The server returned a 404 error because the file was not found.
+To install the package, run pip install requests in your terminal.
+The function takes a list of strings and returns a dictionary.
+The bank raised interest rates by half a percentage point.
+Shares in the company fell sharply after it reported a loss.
+The government will cut taxes for small businesses next year.
+He paid the rent by cheque and kept the receipt.
+The price of oil rose above ninety dollars a barrel.
+Investors moved their money from stocks into bonds.
+The startup raised ten million dollars from venture capital funds.
+The court ruled that the contract was void.
+The defendant pleaded not guilty to all three charges.
+Under the new law, employers must give workers a written contract.
+The jury found him guilty of fraud and theft.
+The senator voted against the bill, and the president vetoed it.
+The election will be held in November, and the polls are close.
+Police arrested two men after a robbery at a jewellery shop.
+The prime minister resigned after losing the vote in parliament.
+The team won the match 3-1 and moved to the top of the league.
+She scored twice in the second half to win the final.
+He ran the marathon in under three hours.
+The coach said the players had trained hard all week.
+The tennis champion won in straight sets at Wimbledon.
+The goalkeeper saved a penalty in the last minute.
+Chop the onions, fry them in butter, then add the garlic.
+Bake the cake at 180 degrees for forty minutes.
+Add salt and pepper to taste and serve with rice.
+She poured a cup of coffee and added milk and sugar.
+We ordered pizza, pasta and a bottle of red wine.
+For breakfast he had toast, eggs and orange juice.
+The dog barked at the cat, and the cat ran up a tree.
+Cows, sheep and pigs are kept on farms.
+The eagle spread its wings and flew over the valley.
+Bees collect nectar from flowers and make honey.
+A whale is a mammal, not a fish, and it breathes air.
+It rained all night, and in the morning the streets were flooded.
+The forecast says snow tomorrow, with strong winds from the north.
+In summer the days are long and hot; in winter they are short and cold.
+The storm knocked down trees and cut the power for hours.
+He picked up his guitar and played a slow, sad song.
+The band released their second album last spring.
+Shakespeare wrote Hamlet, Macbeth and Romeo and Juliet.
+The novel tells the story of a young woman in nineteenth-century Russia.
+The painting hangs in a museum in Amsterdam.
+The orchestra played Beethoven's fifth symphony.
+The film won the award for best picture and best director.
+She studied physics at Oxford and then moved to Harvard.
+The students must hand in their essays by Friday.
+He teaches history at a secondary school in Dublin.
+The library is on the second floor, next to the computer room.
+The exam has two parts: a written paper and an oral test.
+I think, therefore I am.
+To be, or not to be, that is the question.
+It was the best of times, it was the worst of times.
+Once upon a time there was a princess who lived in a castle.
+The old man sat by the fire and remembered his youth.
+The door was locked, so she climbed in through the window.
+Suddenly the lights went out and everyone fell silent.
+He opened the letter slowly, afraid of what it might say.
+Turn left at the traffic lights, then take the second road on the right.
+The car broke down on the motorway, miles from the nearest garage.
+The plane took off an hour late because of fog.
+She rides her bicycle to work every day, even in the rain.
+The bus stops outside the hospital and the railway station.
+Because it was raining, we stayed inside and played cards.
+Although he was tired, he kept working until midnight.
+If you heat ice, it melts; if you cool water, it freezes.
+She is taller than her brother but shorter than her father.
+Not only was he late, but he also forgot the tickets.
+However, the results were not what the researchers expected.
+Therefore, we conclude that the treatment has no effect.
+For example, cats and dogs are both common pets.
+In other words, the plan failed because nobody followed it.
+On the one hand it is cheap; on the other hand it is slow.
+Le chat est sur la table et le chien est dans le jardin.
+Je voudrais un café et un croissant, s'il vous plaît.
+Der Hund läuft schnell durch den Park und das Kind lacht.
+Ich habe heute keine Zeit, aber morgen können wir uns treffen.
+El niño come una manzana y la niña bebe agua.
+Me gustaría reservar una mesa para dos personas esta noche.
+Il ragazzo legge un libro mentre la madre prepara la cena.
+The church bells rang on Sunday morning, and the priest began to pray.
+Muslims fast during the month of Ramadan.
+God, he whispered, please let her be safe.
+The soldiers crossed the river at dawn and attacked the fort.
+The general ordered his troops to retreat.
+The treaty ended the war between the two kingdoms.
+Email me at jane.doe@example.com or call after six.
+Visit www.example.org for more information.
+WARNING: do not touch the wires. DANGER of electric shock.
+Chapter 1: Introduction. Chapter 2: Methods. Chapter 3: Results.
+Q: What is your name? A: My name is Peter.
+Step 1: open the box. Step 2: remove the cover. Step 3: press the button.
+Dear Sir or Madam, I am writing to apply for the position.
+Yours sincerely, Anna Brown.
+lol that was so funny, i can't stop laughing!!!
+omg did you see the game last night??
+He is a doctor, she is a lawyer, and their son wants to be an engineer.
+The nurse, the plumber and the carpenter all live on the same street.
+The company hired a new manager, an accountant and three programmers.
+Red, orange, yellow, green, blue and purple are the colours of the rainbow.
+The left hand, the right foot, the eyes, the ears and the nose.
+A hammer, a saw and a box of nails lay on the bench.
+The baby cried all night and slept all morning.
+My grandmother is ninety years old and still walks every day.
+The wedding will be in June, and the whole family is invited.

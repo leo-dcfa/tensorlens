@@ -248,7 +248,13 @@ fn check_against_reference(name: &str) {
             width,
             head_size: model.spec.head_size(),
         };
-        let compiled = changes::compile(&active, sizes, &|id| model.unembedding_row(id)).unwrap();
+        let compiled = changes::compile(
+            &active,
+            sizes,
+            &|id| model.unembedding_row(id),
+            &|_, _| unreachable!(),
+        )
+        .unwrap();
         let ablated = model
             .forward(&ids, &mut model.new_state(), &compiled, false)
             .unwrap();
@@ -1258,4 +1264,127 @@ fn an_attribution_patching_estimate_is_the_metrics_slope() {
     check_patch_estimate("pythia-70m", None);
     check_patch_estimate("pythia-70m", Some((2, 3)));
     check_patch_estimate("gpt2", Some((5, 1)));
+}
+
+/// The published GPT-2 small residual-stream autoencoder of layer 8, when it is on this machine.
+#[test]
+fn a_dictionary_reads_features_and_changes_them() {
+    let Some(folder) = model_dir("gpt2") else {
+        return;
+    };
+    let name = "gpt2-res-jb-8";
+    if !folder.join("sae").join(name).join("cfg.json").is_file() {
+        eprintln!("skipping: no dictionary {name}");
+        return;
+    }
+    let engine = DenseEngine::load(&folder, EngineOptions::default()).unwrap();
+    let info = engine.info();
+    let listed = info.dictionaries.iter().find(|d| d.name == name).unwrap();
+    assert_eq!(
+        (listed.layer, listed.site, listed.features),
+        (8, Site::ResidPre, 24576)
+    );
+
+    let prompt = "The Eiffel Tower is in Paris, the capital of France. The judge ruled that the";
+    let positions = ids_of(&engine, prompt).len() as u32;
+    run(&engine, prompt, 1);
+    // After the first token (the dictionary never saw a text without a start token) the dictionary
+    // rebuilds most of each activation from a small share of its features.
+    let mut explained = 0.0f32;
+    let mut active = 0u32;
+    for position in 1..positions {
+        let reading = engine.read_features(name, position, 5).unwrap();
+        assert!(reading.hits.len() <= 5 && reading.active >= reading.hits.len() as u32);
+        assert!(reading
+            .hits
+            .windows(2)
+            .all(|pair| pair[0].activation >= pair[1].activation));
+        explained += reading.explained;
+        active += reading.active;
+    }
+    let count = (positions - 1) as f32;
+    println!(
+        "rebuilds {:.3} of the activation with {:.1} features on average",
+        explained / count,
+        active as f32 / count
+    );
+    assert!(explained / count > 0.85, "rebuilt {}", explained / count);
+    assert!((active as f32 / count) < 200.0);
+
+    // Removing a feature takes it out of the stream: read again, it is (almost) gone, and the rest stays.
+    let last = positions - 1;
+    let before = engine.read_features(name, last, 3).unwrap();
+    let (first, second) = (&before.hits[0], &before.hits[2]);
+    let id = engine
+        .add_intervention(Intervention::ScaleFeature {
+            dictionary: name.to_string(),
+            feature: first.feature,
+            factor: 0.0,
+        })
+        .unwrap();
+    run(&engine, prompt, 1);
+    let after = engine.read_features(name, last, 24576).unwrap();
+    let now = |feature: u32| {
+        after
+            .hits
+            .iter()
+            .find(|hit| hit.feature == feature)
+            .map_or(0.0, |hit| hit.activation)
+    };
+    assert!(
+        now(first.feature) < 0.25 * first.activation,
+        "{} of {}",
+        now(first.feature),
+        first.activation
+    );
+    // Features overlap (their directions are not at right angles), so the others move too, but not all
+    // of them go.
+    let kept = before.hits[1..]
+        .iter()
+        .filter(|hit| now(hit.feature) > 0.6 * hit.activation)
+        .count();
+    assert!(kept >= 1, "removing one feature removed the others as well");
+    assert!(engine.remove_intervention(id));
+
+    // Steering along a feature's decoder direction raises it.
+    let id = engine
+        .add_intervention(Intervention::SteerFeature {
+            dictionary: name.to_string(),
+            feature: second.feature,
+            scale: 20.0,
+        })
+        .unwrap();
+    run(&engine, prompt, 1);
+    let steered = engine.read_features(name, last, 1).unwrap();
+    assert_eq!(steered.hits[0].feature, second.feature);
+    assert!(steered.hits[0].activation > second.activation + 10.0);
+    assert!(engine.remove_intervention(id));
+
+    // A feature's detail: the tokens it pushes, and corpus texts it fires on.
+    let detail = engine.feature(name, first.feature, 4).unwrap();
+    assert_eq!(detail.promotes.len(), 4);
+    assert!(detail.promotes[0].1 >= detail.promotes[3].1);
+    assert!(detail.suppresses[0].1 <= detail.suppresses[3].1);
+    assert!(detail.corpus > 100);
+    for example in &detail.examples {
+        assert_eq!(example.tokens.len(), example.activations.len());
+        assert!(example.activations.iter().any(|value| *value > 0.0));
+    }
+    // What cannot be: an unknown dictionary, a feature past the end, and an estimate through a scaled
+    // feature.
+    assert!(matches!(
+        engine.read_features("nope", 1, 5),
+        Err(EngineError::Invalid(_))
+    ));
+    assert!(matches!(
+        engine.feature(name, 24576, 4),
+        Err(EngineError::Invalid(_))
+    ));
+    assert!(engine
+        .add_intervention(Intervention::ScaleFeature {
+            dictionary: name.to_string(),
+            feature: 24576,
+            factor: 0.0,
+        })
+        .is_err());
 }
