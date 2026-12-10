@@ -98,45 +98,170 @@ fn default_top_p() -> f32 {
     1.0
 }
 
-#[derive(Deserialize)]
-struct ChatRequest {
+/// The settings chat and raw completions share. Client libraries send `null` for what they leave
+/// unset, so every one of them may be null.
+#[derive(Deserialize, Default)]
+struct Common {
     #[serde(default)]
     model: Option<String>,
-    messages: Vec<ChatMessage>,
-    /// How much the model should think first, for a model that has the setting (see `/lens/info`).
     #[serde(default)]
-    reasoning_effort: Option<Value>,
-    #[serde(default = "default_max_tokens")]
-    max_tokens: u32,
+    max_tokens: Option<u32>,
+    /// What newer OpenAI clients send in place of `max_tokens`.
     #[serde(default)]
-    temperature: f32,
-    #[serde(default = "default_top_p")]
-    top_p: f32,
+    max_completion_tokens: Option<u32>,
+    #[serde(default)]
+    temperature: Option<f32>,
+    #[serde(default)]
+    top_p: Option<f32>,
     #[serde(default)]
     seed: Option<u64>,
     #[serde(default)]
-    stream: bool,
+    stream: Option<bool>,
     #[serde(default)]
+    stop: Option<Stop>,
+    #[serde(default)]
+    n: Option<u32>,
+    #[serde(default)]
+    lens: Option<LensRequest>,
+}
+
+/// `stop`: one text or a list of them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Stop {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// What a request asks for, once its nulls and aliases are resolved.
+struct Asked {
+    max_tokens: u32,
+    temperature: f32,
+    top_p: f32,
+    seed: Option<u64>,
+    stream: bool,
+    stop: Vec<String>,
     lens: LensRequest,
+}
+
+impl Common {
+    fn resolve(self) -> ApiResult<Asked> {
+        if self.n.is_some_and(|n| n != 1) {
+            return Err(ApiError::invalid("n must be 1: one answer per request"));
+        }
+        let stop: Vec<String> = match self.stop {
+            None => Vec::new(),
+            Some(Stop::One(text)) => vec![text],
+            Some(Stop::Many(texts)) => texts,
+        }
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect();
+        let stream = self.stream.unwrap_or(false);
+        if stream && !stop.is_empty() {
+            return Err(ApiError::invalid(
+                "stop is applied to a finished answer only: send it with stream: false",
+            ));
+        }
+        Ok(Asked {
+            max_tokens: self
+                .max_completion_tokens
+                .or(self.max_tokens)
+                .unwrap_or_else(default_max_tokens),
+            temperature: self.temperature.unwrap_or(0.0),
+            top_p: self.top_p.unwrap_or_else(default_top_p),
+            seed: self.seed,
+            stream,
+            stop,
+            lens: self.lens.unwrap_or_default(),
+        })
+    }
+}
+
+/// Cut `text` at the first stop text in it. True when one was found.
+fn cut_at_stop(text: &mut String, stop: &[String]) -> bool {
+    let first = stop
+        .iter()
+        .filter_map(|stop| text.find(stop.as_str()))
+        .min();
+    if let Some(at) = first {
+        text.truncate(at);
+    }
+    first.is_some()
+}
+
+/// A message's content: a text, or the list of parts newer clients send, of which the text parts are
+/// joined. Null is an empty text.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Content {
+    Text(String),
+    Parts(Vec<Value>),
+    Nothing(()),
+}
+
+#[derive(Deserialize)]
+struct WireMessage {
+    role: String,
+    #[serde(default = "no_content")]
+    content: Content,
+}
+
+fn no_content() -> Content {
+    Content::Nothing(())
+}
+
+impl WireMessage {
+    fn message(self) -> ApiResult<ChatMessage> {
+        let content = match self.content {
+            Content::Text(text) => text,
+            Content::Nothing(()) => String::new(),
+            Content::Parts(parts) => {
+                let mut text = String::new();
+                for part in &parts {
+                    match (part["type"].as_str(), part["text"].as_str()) {
+                        (Some("text"), Some(piece)) => text.push_str(piece),
+                        (kind, _) => {
+                            return Err(ApiError::invalid(format!(
+                            "a message has a content part of type {}: only text parts can be read",
+                            kind.unwrap_or("unknown")
+                        )))
+                        }
+                    }
+                }
+                text
+            }
+        };
+        Ok(ChatMessage {
+            role: self.role,
+            content,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct ChatRequest {
+    messages: Vec<WireMessage>,
+    /// How much the model should think first, for a model that has the setting (see `/lens/info`).
+    #[serde(default)]
+    reasoning_effort: Option<Value>,
+    #[serde(flatten)]
+    common: Common,
+}
+
+/// A raw prompt: a text, or a list holding one text.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Prompt {
+    One(String),
+    Many(Vec<String>),
 }
 
 #[derive(Deserialize)]
 struct CompletionRequest {
-    #[serde(default)]
-    model: Option<String>,
-    prompt: String,
-    #[serde(default = "default_max_tokens")]
-    max_tokens: u32,
-    #[serde(default)]
-    temperature: f32,
-    #[serde(default = "default_top_p")]
-    top_p: f32,
-    #[serde(default)]
-    seed: Option<u64>,
-    #[serde(default)]
-    stream: bool,
-    #[serde(default)]
-    lens: LensRequest,
+    prompt: Prompt,
+    #[serde(flatten)]
+    common: Common,
 }
 
 fn parse_body<T: for<'de> Deserialize<'de>>(body: &Bytes) -> ApiResult<T> {
@@ -271,6 +396,19 @@ fn deliver(
     }
 }
 
+/// A request is tokenized for the model that was active when it arrived. If another model was chosen
+/// while it waited its turn, its tokens mean nothing to the new one: refuse it.
+fn same_model(state: &AppState, model: &str) -> ApiResult<()> {
+    if state.info().name == model {
+        Ok(())
+    } else {
+        Err(ApiError::conflict(format!(
+            "the model changed from {model} to {} while this request waited: send it again",
+            state.info().name
+        )))
+    }
+}
+
 /// Run one request to the end, publishing every event, and answer with the summary and, when `collect` is
 /// set, the request's trace. Dropping the returned future (the client went away) sets the flag and
 /// stops the run at its next event.
@@ -278,10 +416,12 @@ async fn run_to_completion(
     state: &AppState,
     request: GenerateRequest,
     collect: bool,
+    model: &str,
 ) -> ApiResult<(GenerateSummary, Option<Trace>)> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let guard = CancelOnDrop(cancelled.clone());
     let permit = state.queue().await;
+    same_model(state, model)?;
     let engine = state.engine().clone();
     let events = state.events().clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -321,8 +461,13 @@ async fn run_to_completion(
 
 /// Start a request on the blocking pool and hand its events to a stream. Dropping the receiver (a disconnected
 /// client) closes the channel, which makes the sink break and cancels the request.
-async fn start_stream(state: &AppState, request: GenerateRequest) -> EngineStream {
+async fn start_stream(
+    state: &AppState,
+    request: GenerateRequest,
+    model: &str,
+) -> ApiResult<EngineStream> {
     let permit = state.queue().await;
+    same_model(state, model)?;
     let engine = state.engine().clone();
     let events = state.events().clone();
     let stall = state.client_stall();
@@ -350,7 +495,7 @@ async fn start_stream(state: &AppState, request: GenerateRequest) -> EngineStrea
         let _ = sender.try_send(EngineMessage::Finished);
         drop(permit);
     });
-    EngineStream { receiver, terminal }
+    Ok(EngineStream { receiver, terminal })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -430,11 +575,12 @@ async fn stream_generation(
     request: GenerateRequest,
     prompt_len: usize,
     shape: Shape,
-) -> Response {
+    model: &str,
+) -> ApiResult<Response> {
     let id = request.request_id.clone();
-    let model = state.info().name.clone();
+    let model = model.to_string();
     let detokenizer = state.engine().clone();
-    let engine_stream = start_stream(state, request).await;
+    let engine_stream = start_stream(state, request, &model).await?;
     let mut receiver = engine_stream.receiver;
     let terminal = engine_stream.terminal;
     let stream = async_stream::stream! {
@@ -521,7 +667,7 @@ async fn stream_generation(
         }
         yield Ok::<Bytes, Infallible>(Bytes::from_static(DONE.as_bytes()));
     };
-    sse_response(stream)
+    Ok(sse_response(stream))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -532,23 +678,26 @@ pub(crate) async fn chat_completions(
     State(state): State<AppState>,
     body: Bytes,
 ) -> ApiResult<Response> {
-    let request: ChatRequest = parse_body(&body)?;
+    let ChatRequest {
+        messages,
+        reasoning_effort,
+        common,
+    } = parse_body(&body)?;
     let info = state.info().clone();
-    check_model(request.model.as_deref(), &info)?;
-    if request.messages.is_empty() {
+    check_model(common.model.as_deref(), &info)?;
+    let request = common.resolve()?;
+    if messages.is_empty() {
         return Err(ApiError::invalid("messages must not be empty"));
     }
+    let messages = messages
+        .into_iter()
+        .map(WireMessage::message)
+        .collect::<ApiResult<Vec<ChatMessage>>>()?;
     let mut settings = tl_api::ChatSettings::new();
-    if let Some(effort) = request
-        .reasoning_effort
-        .clone()
-        .filter(|value| !value.is_null())
-    {
+    if let Some(effort) = reasoning_effort.filter(|value| !value.is_null()) {
         settings.insert("reasoning_effort".to_string(), effort);
     }
-    let templated = state
-        .engine()
-        .render_chat_with(&request.messages, &settings)?;
+    let templated = state.engine().render_chat_with(&messages, &settings)?;
     let prompt: Vec<u32> = state
         .engine()
         .tokenize(&templated)?
@@ -570,10 +719,14 @@ pub(crate) async fn chat_completions(
     };
     let prompt_len = generate.prompt.len();
     if request.stream {
-        Ok(stream_generation(&state, generate, prompt_len, Shape::Chat).await)
+        stream_generation(&state, generate, prompt_len, Shape::Chat, &info.name).await
     } else {
         let id = generate.request_id.clone();
-        let (summary, trace) = run_to_completion(&state, generate, request.lens.trace).await?;
+        let (mut summary, trace) =
+            run_to_completion(&state, generate, request.lens.trace, &info.name).await?;
+        if cut_at_stop(&mut summary.text, &request.stop) {
+            summary.finish_reason = FinishReason::Stop;
+        }
         Ok(Json(with_trace(
             json!({
                 "id": id,
@@ -598,15 +751,25 @@ pub(crate) async fn chat_completions(
 // ---------------------------------------------------------------------------------------------
 
 pub(crate) async fn completions(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
-    let request: CompletionRequest = parse_body(&body)?;
+    let CompletionRequest { prompt, common } = parse_body(&body)?;
     let info = state.info().clone();
-    check_model(request.model.as_deref(), &info)?;
-    if request.prompt.is_empty() {
+    check_model(common.model.as_deref(), &info)?;
+    let request = common.resolve()?;
+    let text = match prompt {
+        Prompt::One(text) => text,
+        Prompt::Many(mut texts) if texts.len() == 1 => texts.remove(0),
+        Prompt::Many(_) => {
+            return Err(ApiError::invalid(
+                "prompt must be one text: one answer per request",
+            ))
+        }
+    };
+    if text.is_empty() {
         return Err(ApiError::invalid("prompt must not be empty"));
     }
     let prompt: Vec<u32> = state
         .engine()
-        .tokenize(&request.prompt)?
+        .tokenize(&text)?
         .into_iter()
         .map(|token| token.id)
         .collect();
@@ -623,10 +786,14 @@ pub(crate) async fn completions(State(state): State<AppState>, body: Bytes) -> A
     };
     let prompt_len = generate.prompt.len();
     if request.stream {
-        Ok(stream_generation(&state, generate, prompt_len, Shape::Raw).await)
+        stream_generation(&state, generate, prompt_len, Shape::Raw, &info.name).await
     } else {
         let id = generate.request_id.clone();
-        let (summary, trace) = run_to_completion(&state, generate, request.lens.trace).await?;
+        let (mut summary, trace) =
+            run_to_completion(&state, generate, request.lens.trace, &info.name).await?;
+        if cut_at_stop(&mut summary.text, &request.stop) {
+            summary.finish_reason = FinishReason::Stop;
+        }
         Ok(Json(with_trace(
             json!({
                 "id": id,

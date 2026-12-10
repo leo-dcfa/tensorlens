@@ -1593,7 +1593,6 @@ dependencies = [
  "async-stream",
  "axum",
  "base64 0.22.1",
- "crossbeam-channel",
  "futures",
  "http-body-util",
  "parking_lot",

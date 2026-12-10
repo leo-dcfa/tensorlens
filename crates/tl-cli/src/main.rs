@@ -231,6 +231,23 @@ fn run_serve(
     expert_cache_gib: Option<f64>,
     backend: BackendArgs,
 ) -> ExitCode {
+    let config = ServerConfig {
+        host,
+        port,
+        api_key: resolve_key(api_key, std::env::var("TENSORLENS_API_KEY").ok()),
+        without_key,
+    };
+    // Refuse a bad address or a taken port now, not after a model was fetched and loaded.
+    let address = config.bind_addr();
+    let free = tl_server::check_config(&config).and_then(|()| {
+        std::net::TcpListener::bind(&address)
+            .map(drop)
+            .map_err(|error| anyhow::anyhow!("cannot bind {address}: {error}"))
+    });
+    if let Err(error) = free {
+        eprintln!("TensorLens cannot serve on {address}: {error}");
+        return ExitCode::FAILURE;
+    }
     let models = if mock {
         Models::single(Arc::new(tl_server::mock::MockEngine::new()))
     } else {
@@ -259,12 +276,6 @@ fn run_serve(
             eprintln!("models to choose from: {}", names.join(", "));
         }
         Models::new(choices, &info.name, engine)
-    };
-    let config = ServerConfig {
-        host,
-        port,
-        api_key: resolve_key(api_key, std::env::var("TENSORLENS_API_KEY").ok()),
-        without_key,
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

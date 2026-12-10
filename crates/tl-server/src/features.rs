@@ -76,9 +76,11 @@ pub(crate) async fn reading(
         None => 16,
     };
     let name = dictionary(&state, &params)?;
-    let _turn = state.queue().await;
+    let turn = state.queue().await;
     let engine = state.engine();
     let work = tokio::task::spawn_blocking(move || -> tl_api::Result<Value> {
+        // The turn goes with the work: a client that leaves does not free the engine early.
+        let _turn = turn;
         let reading = engine.read_features(&name, position, top)?;
         let mut hits = Vec::with_capacity(reading.hits.len());
         for hit in &reading.hits {
@@ -114,9 +116,11 @@ pub(crate) async fn detail(
         None => 8,
     };
     let name = dictionary(&state, &params)?;
-    let _turn = state.queue().await;
+    let turn = state.queue().await;
     let engine = state.engine();
     let work = tokio::task::spawn_blocking(move || -> tl_api::Result<Value> {
+        // The turn goes with the work: a client that leaves does not free the engine early.
+        let _turn = turn;
         let detail = engine.feature(&name, feature, top)?;
         Ok(describe(engine.as_ref(), &detail))
     });

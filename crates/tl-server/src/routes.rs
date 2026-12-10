@@ -89,11 +89,14 @@ pub(crate) async fn select_model(
     State(state): State<AppState>,
     Json(request): Json<SelectModel>,
 ) -> ApiResult<Json<Value>> {
-    let _turn = state.queue().await;
+    let turn = state.queue().await;
     let models = state.models().clone();
-    let switched = tokio::task::spawn_blocking(move || models.select(&request.name))
-        .await
-        .map_err(|error| ApiError::internal(format!("the model switch failed: {error}")))??;
+    let switched = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        models.select(&request.name)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("the model switch failed: {error}")))??;
     let mut answer = model_list(&state);
     answer["active"] = json!(switched.active);
     answer["unloaded"] = json!(switched.unloaded);
@@ -385,7 +388,7 @@ pub(crate) async fn patch(State(state): State<AppState>, body: Bytes) -> ApiResu
             )))
         }
     };
-    let _turn = state.queue().await;
+    let turn = state.queue().await;
     let engine = state.engine();
     let source = tokens_of(engine.as_ref(), &body.source, "source")?;
     let target = tokens_of(engine.as_ref(), &body.target, "target")?;
@@ -411,6 +414,8 @@ pub(crate) async fn patch(State(state): State<AppState>, body: Bytes) -> ApiResu
         }),
     };
     let result = tokio::task::spawn_blocking(move || {
+        // The turn goes with the work: a client that leaves does not free the engine early.
+        let _turn = turn;
         if estimate {
             engine.patch_estimate(&request)
         } else {
@@ -451,7 +456,7 @@ struct PathBody {
 pub(crate) async fn path(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<Value>> {
     let body: PathBody = serde_json::from_slice(&body)
         .map_err(|error| ApiError::invalid(format!("invalid path patching request: {error}")))?;
-    let _turn = state.queue().await;
+    let turn = state.queue().await;
     let engine = state.engine();
     let source = tokens_of(engine.as_ref(), &body.source, "source")?;
     let target = tokens_of(engine.as_ref(), &body.target, "target")?;
@@ -469,9 +474,12 @@ pub(crate) async fn path(State(state): State<AppState>, body: Bytes) -> ApiResul
         wrong: wrong.as_ref().map(|token| token.id),
         receiver: body.receiver,
     };
-    let result = tokio::task::spawn_blocking(move || engine.path_patch(&request))
-        .await
-        .map_err(|error| ApiError::internal(format!("the path patching failed: {error}")))??;
+    let result = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        engine.path_patch(&request)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("the path patching failed: {error}")))??;
     Ok(Json(json!({
         "answer": answer,
         "wrong": wrong,
@@ -506,7 +514,7 @@ pub(crate) async fn attribute(
 ) -> ApiResult<Json<Value>> {
     let body: AttributeBody = serde_json::from_slice(&body)
         .map_err(|error| ApiError::invalid(format!("invalid attribution request: {error}")))?;
-    let _turn = state.queue().await;
+    let turn = state.queue().await;
     let engine = state.engine();
     let tokens = tokens_of(engine.as_ref(), &body.prompt, "prompt")?;
     let answer = token_of(engine.as_ref(), &body.answer, "answer")?;
@@ -522,9 +530,12 @@ pub(crate) async fn attribute(
         answer: answer.id,
         wrong: wrong.as_ref().map(|token| token.id),
     };
-    let result = tokio::task::spawn_blocking(move || engine.attribute(&request))
-        .await
-        .map_err(|error| ApiError::internal(format!("the attribution failed: {error}")))??;
+    let result = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        engine.attribute(&request)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("the attribution failed: {error}")))??;
     let mut reply = serde_json::to_value(&result).map_err(|error| {
         ApiError::internal(format!("the attribution could not be written: {error}"))
     })?;
@@ -608,7 +619,7 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
             "labels fit a probe, which the f32 format has no room to report: leave the format out",
         ));
     }
-    let _turn = state.queue().await;
+    let turn = state.queue().await;
     let engine = state.engine();
     let model = state.info().name.clone();
     let prompts = body
@@ -623,7 +634,13 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
             .map(|prompt| prompt.iter().map(|token| token.id).collect())
             .collect(),
         site: body.site.unwrap_or(Site::ResidPre),
-        layers: body.layers,
+        // A layer named twice is read once.
+        layers: {
+            let mut seen = std::collections::HashSet::new();
+            let mut layers = body.layers;
+            layers.retain(|layer| seen.insert(*layer));
+            layers
+        },
     };
     let site = request.site;
     type Work = (
@@ -633,6 +650,8 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
     );
     let second = labelled.as_ref().map(|(_, second)| second.clone());
     let work = tokio::task::spawn_blocking(move || -> tl_api::Result<Work> {
+        // The turn goes with the work: a client that leaves does not free the engine early.
+        let _turn = turn;
         let capture = engine.capture(&request)?;
         if raw {
             return Ok((capture, Value::Null, None));

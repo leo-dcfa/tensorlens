@@ -129,6 +129,65 @@ async fn the_queue_reports_who_holds_the_engine_and_who_waits() {
 }
 
 #[tokio::test]
+async fn completions_take_what_openai_clients_send() {
+    let app = router(state());
+    // Nulls for what is unset, the newer name of max_tokens, content as parts, and a null content.
+    let (status, bytes) = send(
+        &app,
+        post(
+            "/v1/chat/completions",
+            &json!({
+                "messages": [
+                    { "role": "assistant", "content": null },
+                    { "role": "user", "content": [{ "type": "text", "text": "hello" }] },
+                ],
+                "max_tokens": null,
+                "max_completion_tokens": 2,
+                "temperature": null,
+                "top_p": null,
+                "stream": null,
+                "stop": null,
+                "n": 1,
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", json(&bytes));
+    assert_eq!(json(&bytes)["usage"]["completion_tokens"], 2);
+
+    // A stop text cuts the answer where it first appears.
+    let plain = run_raw(&app, "hello", 6).await;
+    let text = plain["choices"][0]["text"].as_str().unwrap().to_string();
+    let middle = text.char_indices().nth(text.chars().count() / 2).unwrap().0;
+    let stop: String = text[middle..].chars().take(2).collect();
+    let (status, bytes) = send(
+        &app,
+        post(
+            "/v1/completions",
+            &json!({ "prompt": ["hello"], "max_tokens": 6, "stop": [stop] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", json(&bytes));
+    let cut = json(&bytes);
+    assert_eq!(cut["choices"][0]["text"], text[..text.find(&stop).unwrap()]);
+    assert_eq!(cut["choices"][0]["finish_reason"], "stop");
+
+    // What cannot be honoured is refused, not ignored.
+    for body in [
+        json!({ "prompt": "hello", "n": 2 }),
+        json!({ "prompt": "hello", "stream": true, "stop": "x" }),
+        json!({ "prompt": ["a", "b"] }),
+    ] {
+        let (status, _) = send(&app, post("/v1/completions", &body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let image = json!({ "messages": [{ "role": "user", "content": [{ "type": "image_url" }] }] });
+    let (status, _) = send(&app, post("/v1/chat/completions", &image)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn models_lists_the_engine_name() {
     let state = state();
     let expected = state.info().name.clone();

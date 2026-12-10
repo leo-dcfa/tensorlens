@@ -105,7 +105,7 @@ pub(crate) async fn compare(State(state): State<AppState>, body: Bytes) -> ApiRe
     if !body.strength.is_finite() {
         return Err(ApiError::invalid("the strength must be a number"));
     }
-    let _turn = state.queue().await;
+    let turn = state.queue().await;
     let set = directions(&state)?;
     let direction = direction_at(&set, body.layer)?.clone();
     let engine = state.engine();
@@ -132,6 +132,8 @@ pub(crate) async fn compare(State(state): State<AppState>, body: Bytes) -> ApiRe
         passes: PassFilter::All,
     };
     let work = tokio::task::spawn_blocking(move || -> tl_api::Result<(Option<String>, String)> {
+        // The turn goes with the work: a client that leaves does not free the engine early.
+        let _turn = turn;
         let run = |name: &str| -> tl_api::Result<String> {
             let request = GenerateRequest {
                 request_id: format!("steer-{name}-{}", uuid::Uuid::new_v4()),
@@ -152,9 +154,17 @@ pub(crate) async fn compare(State(state): State<AppState>, body: Bytes) -> ApiRe
         } else {
             Some(run("plain")?)
         };
-        let id = engine.add_intervention(steer)?;
-        let steered = run("steered");
-        engine.remove_intervention(id);
+        /// Takes the steering away again however the steered run ends, a panic included.
+        struct Remove<'a>(&'a dyn tl_api::Engine, u64);
+        impl Drop for Remove<'_> {
+            fn drop(&mut self) {
+                self.0.remove_intervention(self.1);
+            }
+        }
+        let steered = {
+            let _remove = Remove(engine.as_ref(), engine.add_intervention(steer)?);
+            run("steered")
+        };
         Ok((plain, steered?))
     });
     let (plain, steered) = work
