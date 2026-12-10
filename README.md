@@ -212,6 +212,27 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 - Python code cannot run inside a forward pass (no custom hooks): the client drives the engine's own
   interventions over HTTP.
 
+## Roadmap
+
+What interpretability researchers use that TensorLens does not have yet, in the order planned. All of it is
+for Pythia and GPT-2 first.
+
+1. **Direct logit attribution.** For one answer token, how much each layer, each head and each MLP pushed its
+   logit up or down. Needs the per-head read-out: what one head writes to the stream.
+2. **Batch activation capture.** Run a list of prompts and get one activation per prompt (a site, a layer, a
+   position) as one array. Probes, steering vectors and autoencoders are all built on it.
+3. **Linear probes.** Fit a linear classifier on activations at each layer and report where a property becomes
+   readable. Fitting in the Python client; the engine applies a saved probe live, and the dashboard colours
+   tokens by its score.
+4. **Contrast steering vectors.** The mean activation difference between two sets of prompts, added while
+   generating. Steering toward a token or a given vector exists today; this builds the vector from data.
+5. **Attribution patching.** A gradient approximation of the patching sweep: every head and position from two
+   forward passes and one backward pass. Needs a backward pass, which the engine does not have.
+6. **Sparse autoencoder features.** Load published autoencoders, show which features fire on each token, and
+   ablate or steer by feature. The way below the layer level, since single neurons mix several things.
+7. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
+   between two heads and not only that each matters.
+
 ## Running
 
     cargo build --release
