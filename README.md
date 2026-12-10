@@ -8,8 +8,8 @@ it serves. TensorLens goes the other way: every step between layers is a named p
 stream, run the loop fewer times) without restarting anything.
 
 > **Status: early.** The focus is interpretability research on small models, not serving every model. Pythia
-> (the default, fetched on first run) and GPT-2 run on the CPU with attention patterns, head ablation and
-> activation patching. Inkling 2 Mini runs on a CPU reference (about 3 tokens/s) or CUDA (about 50 tokens/s on
+> (the default, fetched on first run) and GPT-2 run on the CPU with attention patterns, head ablation,
+> activation and path patching, attribution, probes, steering and sparse autoencoder features. Inkling 2 Mini runs on a CPU reference (about 3 tokens/s) or CUDA (about 50 tokens/s on
 > an RTX 5090, 36 with the lens drawn for every layer visit). See "What works".
 
 ## See it
@@ -84,14 +84,14 @@ select it, and the running engine compiles it and uses it from the next token.
 |---|---|
 | `crates/tl-api` | the seam: `Engine` trait, lens events, interventions |
 | `crates/tl-engine` | weights, quant decoding, tokenizer, the model, the CPU reference backend |
-| `crates/tl-engine/src/dense` | the forward pass Pythia and GPT-2 share, with attention patterns, head ablation and patching |
+| `crates/tl-engine/src/dense` | the forward pass Pythia and GPT-2 share, its backward pass, and what is built on them: patching, path patching, attribution, capture, sparse autoencoders |
 | `crates/tl-engine/src/pythia`, `gpt2` | the two families: reading a config and loading weights |
 | `crates/tl-engine/src/cuda` | the CUDA backend: driver bindings, `kernels.cu`, the forward pass on the GPU |
 | `kernels/` | an example replacement kernel |
 | `crates/tl-server` | OpenAI-compatible HTTP API, live lens WebSocket, intervention API, a mock engine |
 | `crates/tl-cli` | the `tensorlens` binary |
 | `web/` | the dashboard (plain HTML/JS, embedded in the binary, no network requests) |
-| `web/circuits.js` | its attention and patching panels |
+| `web/circuits.js` | its panels for attention, attribution, patching, the circuit graph, prompt sets, probes, steering and features |
 | `python/` | the Python client: traces and activations as numpy arrays, interventions, kernels |
 | `tools/demos` | how the recordings in this README are made |
 | `tests/fixtures/oracle` | reference activations from an independent implementation |
@@ -113,7 +113,9 @@ no experts, no loop and no chat format: it continues text.
 **[GPT-2](https://huggingface.co/openai-community/gpt2)** (OpenAI, MIT): the model most published circuits
 were found in. `--model gpt2` fetches GPT-2 small (124M parameters, 548 MB) the same way, pinned and checked;
 the larger sizes load from a folder with their files. It shares Pythia's forward pass and everything that
-comes with it. Like Pythia it has no chat format: it continues text.
+comes with it. Like Pythia it has no chat format: it continues text. `--sae gpt2-res-jb-0` to
+`gpt2-res-jb-11` fetch [Joseph Bloom's sparse autoencoders](https://huggingface.co/jbloom/GPT2-Small-SAEs-Reformatted)
+(MIT, 151 MB each) for the stream entering each layer, into `sae/` in the model's folder.
 
 **[Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini)**: a looped mixture-of-experts
 transformer (24 layers, the 12 core layers run three times, 128 routed experts per layer, 8 per token). A loop
@@ -281,8 +283,16 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 - Special-token text typed inside a chat message is tokenised as control tokens.
 - Pythia and GPT-2 run on the CPU only (the GPU backend knows Inkling), and only their `matmul` kernel is a
   slot.
-- Attention patterns, head ablation and patching are for Pythia and GPT-2; Inkling refuses them. Attribution
-  is the direct effect only. There is no path patching and no sparse autoencoder features yet.
+- Attention patterns, head ablation, patching, attribution, prompt sets, probes, steering from a contrast,
+  path patching and features are for Pythia and GPT-2; Inkling refuses them. Attribution is the direct
+  effect only.
+- The fetchable sparse autoencoders are for GPT-2 small only, and only the standard ReLU kind loads. The
+  texts a feature "fires most on" come from 182 built-in sentences, which is thin for a rare feature.
+- Attribution patching refuses to run while a feature is scaled or removed; the exact sweep still works.
+  Path patching treats a receiver head as a whole (it does not tell its queries, keys and values apart)
+  and has heads only as senders.
+- The recordings above do not show the panels for attribution, prompt sets, probes, steering, features or
+  the circuit graph yet.
 - A patching sweep reads at most 256 tokens, and attention weights are kept for the first positions of a long
   request only (256 MiB of them). Activations are read back as 16-bit floats, so a patch done by hand
   through `patch` differs from the engine's own sweep in the third digit.
