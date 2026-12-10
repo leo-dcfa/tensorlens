@@ -61,6 +61,7 @@ pub fn router(state: AppState) -> Router {
         .route("/lens/attention", get(routes::attention))
         .route("/lens/logits", post(routes::logits))
         .route("/lens/patch", post(routes::patch))
+        .route("/lens/path", post(routes::path))
         .route("/lens/attribute", post(routes::attribute))
         .route("/lens/capture", post(routes::capture))
         .route("/lens/probe/scores", get(routes::probe_scores))

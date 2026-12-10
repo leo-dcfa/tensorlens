@@ -307,6 +307,20 @@ class CircuitTest(unittest.TestCase):
             self.assertEqual(a.shape, b.shape)
             self.assertGreater(float(np.corrcoef(a, b)[0, 1]), 0.8, site)
 
+    def test_path_patching_separates_the_direct_path(self):
+        prompts = ("The capital of France is", "The capital of Italy is", " Paris", " Rome")
+        layers, heads = self.lens.info["num_layers"], self.lens.info["attention_heads"]
+        direct = self.lens.path_patching(*prompts)
+        whole = self.lens.patching(*prompts, sites=["head"]).restored("head")
+        self.assertEqual(direct.shape, (layers, heads))
+        # The last layer's heads only reach the output directly.
+        np.testing.assert_allclose(direct[-1], whole[-1], atol=2e-3)
+        into = self.lens.path_patching(*prompts, receiver=(layers - 1, 0))
+        self.assertTrue(np.all(into[-1] == 0.0))
+        self.assertGreater(float(np.abs(into[:-1]).max()), 0.0)
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.path_patching(*prompts, receiver=(layers, 0))
+
     def test_an_attribution_adds_up_to_the_logit_difference(self):
         prompt = "The capital of France is"
         result = self.lens.attribution(prompt, " Paris", " Rome")

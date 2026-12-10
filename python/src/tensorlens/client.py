@@ -337,6 +337,30 @@ class Client:
         reply = self._call("GET", "/lens/probe/scores", query={"layer": layer, "positions": positions})
         return np.asarray(reply["scores"], dtype=np.float32)
 
+    def path_patching(self, source: Union[str, Sequence[int]], target: Union[str, Sequence[int]],
+                      answer: Union[str, int], wrong: Union[str, int, None] = None,
+                      receiver: Optional[Tuple[int, int]] = None) -> np.ndarray:
+        """Path patching: how much of the gap between the two prompts each head closes along its direct
+        path into ``receiver`` (a ``(layer, head)``), or straight into the output when ``receiver`` is
+        None. Everything between sender and receiver is held at the target run's values, so a large cell
+        is a connection between the two heads and not only a head that matters.
+
+            direct = lens.path_patching(clean, corrupted, " Mary", " John")           # [layer, head]
+            into = lens.path_patching(clean, corrupted, " Mary", " John", receiver=(9, 9))
+
+        Returns ``[layer, head]`` as fractions of the gap: 0 is no effect, 1 the source's answer.
+        """
+        body: Dict[str, Any] = {"source": _tokens(source), "target": _tokens(target),
+                                "answer": _token(answer)}
+        if wrong is not None:
+            body["wrong"] = _token(wrong)
+        if receiver is not None:
+            body["receiver"] = {"layer": int(receiver[0]), "head": int(receiver[1])}
+        reply = self._call("POST", "/lens/path", body)
+        values = np.asarray(reply["values"], dtype=np.float32).reshape(reply["layers"], reply["heads"])
+        gap = reply["source_metric"] - reply["target_metric"]
+        return (values - reply["target_metric"]) / gap if gap else np.zeros_like(values)
+
     def contrast_vector(self, layer: int) -> np.ndarray:
         """The contrast direction of ``layer`` from the last ``probe`` call: the second label's mean
         activation minus the first's. Pass it to ``steer`` to keep it active, or use it as you like."""

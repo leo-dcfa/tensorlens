@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 
 use anyhow::{anyhow, bail, Context, Result};
 use rayon::prelude::*;
-use tl_api::{DictionaryInfo, Site};
+use tl_api::{DictionaryInfo, FeatureExample, Site};
 
 use crate::dense::changes::FeaturePart;
 use crate::dense::model::DenseModel;
@@ -332,7 +332,7 @@ impl Dictionary {
         tokenizer: &TokenizerFile,
         feature: usize,
         top: usize,
-    ) -> Result<(Vec<(Vec<u32>, Vec<f32>)>, usize)> {
+    ) -> Result<(Vec<FeatureExample>, usize)> {
         let index = self.index(model, tokenizer)?;
         let mut examples = Vec::new();
         for (_, text) in index.top[feature].iter().take(top) {
@@ -340,7 +340,10 @@ impl Dictionary {
             let site = self.site_of(model, tokens)?;
             let activations = self.encode_one(feature, &site[self.width..]);
             // Without the end-of-text token in front.
-            examples.push((tokens[1..].to_vec(), activations));
+            examples.push(FeatureExample {
+                tokens: tokens[1..].to_vec(),
+                activations,
+            });
         }
         Ok((examples, index.texts.len()))
     }

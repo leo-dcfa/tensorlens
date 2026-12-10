@@ -427,6 +427,59 @@ pub(crate) async fn patch(State(state): State<AppState>, body: Bytes) -> ApiResu
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PathBody {
+    /// The prompt the sender's output is taken from: a text or token ids.
+    source: Value,
+    /// The prompt that is patched: a text or token ids, as many tokens as `source`.
+    target: Value,
+    answer: Value,
+    #[serde(default)]
+    wrong: Option<Value>,
+    /// The head the paths lead into, `{"layer": 9, "head": 6}`; the output when absent.
+    #[serde(default)]
+    receiver: Option<tl_api::HeadRef>,
+}
+
+/// Path patching: every head's effect on the metric along its direct path into one receiver head, or
+/// into the output. It takes its turn in the generation queue.
+pub(crate) async fn path(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<Value>> {
+    let body: PathBody = serde_json::from_slice(&body)
+        .map_err(|error| ApiError::invalid(format!("invalid path patching request: {error}")))?;
+    let _turn = state.queue().await;
+    let engine = state.engine();
+    let source = tokens_of(engine.as_ref(), &body.source, "source")?;
+    let target = tokens_of(engine.as_ref(), &body.target, "target")?;
+    let answer = token_of(engine.as_ref(), &body.answer, "answer")?;
+    let wrong = body
+        .wrong
+        .as_ref()
+        .filter(|value| !value.is_null())
+        .map(|value| token_of(engine.as_ref(), value, "wrong"))
+        .transpose()?;
+    let request = tl_api::PathRequest {
+        source: source.iter().map(|token| token.id).collect(),
+        target: target.iter().map(|token| token.id).collect(),
+        answer: answer.id,
+        wrong: wrong.as_ref().map(|token| token.id),
+        receiver: body.receiver,
+    };
+    let result = tokio::task::spawn_blocking(move || engine.path_patch(&request))
+        .await
+        .map_err(|error| ApiError::internal(format!("the path patching failed: {error}")))??;
+    Ok(Json(json!({
+        "answer": answer,
+        "wrong": wrong,
+        "receiver": body.receiver,
+        "source_metric": result.source_metric,
+        "target_metric": result.target_metric,
+        "layers": result.layers,
+        "heads": result.heads,
+        "values": result.values,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AttributeBody {
     /// The prompt: a text or token ids.
     prompt: Value,

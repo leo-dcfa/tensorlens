@@ -175,6 +175,15 @@ The circuit tools, on Pythia and GPT-2 (checked on pythia-70m and pythia-160m):
   correlation between the two. On pythia-1.4b (France into Italy) the estimate takes 1.4 s against 41 s
   and follows the exact sweep at 0.99 on heads and on what attention wrote, 0.94 on what the MLPs wrote
   and 0.86 on the stream, where one patch moves the answer furthest and a straight line fits worst.
+- **Path patching.** How the heads are wired, not only which matter: a sender head's output is swapped for
+  the one it had on the source prompt along one path only, straight to the output or into one receiver
+  head, with everything between held at the target run's values (`POST /lens/path`,
+  `lens.path_patching(source, target, answer, wrong, receiver=(layer, head))`). The dashboard's circuit
+  panel traces it as a graph: a column per layer, a dot per head, a line per path, weighted by how much of
+  the gap between the prompts it closes; click a head to trace what feeds it. On GPT-2 small with "When Mary
+  and John went to the store, John gave a drink to" it draws the published indirect-object circuit: heads
+  9.9, 9.6 and 10.10 write " Mary" to the output and 10.7 writes against it, and 8.10, 8.6, 7.9 and 7.3
+  feed 9.9. A sweep into one receiver takes half a second.
 - **Sparse autoencoder features.** A dictionary of features for one layer's activation, each standing for
   one thing where a neuron mixes several. `serve --model gpt2 --sae gpt2-res-jb-8` fetches a published one
   (Joseph Bloom's residual-stream autoencoders for GPT-2 small, 24,576 features per layer, layers 0 to 11,
@@ -282,13 +291,15 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 
 ## Roadmap
 
-What interpretability researchers use that TensorLens does not have yet, in the order planned. All of it is
-for Pythia and GPT-2 first. Visualisation is the point: each item ships with its view in the dashboard, not
-only as an API.
+The first roadmap is built: direct logit attribution, prompt sets, linear probes, contrast steering,
+attribution patching, sparse autoencoder features and path patching, each with its view in the dashboard.
+What is not there yet:
 
-1. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
-   between two heads and not only that each matters.
-   *View:* a circuit graph: heads as nodes by layer, edges weighted by the measured effect.
+- Autoencoders for the Pythia models, and kinds other than the standard ReLU one (JumpReLU, top-k,
+  transcoders).
+- Path patching that tells a receiver's queries, keys and values apart, and MLPs as senders.
+- A gradient through a scaled feature, so that attribution patching works while one is active.
+- A larger corpus for the features' examples, or your own.
 
 ## Running
 

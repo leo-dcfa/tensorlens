@@ -12,6 +12,7 @@ pub mod engine;
 pub mod grad;
 pub mod model;
 pub mod patch;
+pub mod path;
 
 pub use engine::DenseEngine;
 pub use model::{DenseModel, DenseState, Spec};

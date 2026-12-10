@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tl_api::{
-    AttributeRequest, CaptureRequest, Engine, EngineError, GenerateRequest, Intervention,
-    LensEvent, LensOptions, PassFilter, PatchRequest, PatchSite, Sampling, Site, SteerDirection,
-    TokenPhase,
+    AttributeRequest, CaptureRequest, Engine, EngineError, GenerateRequest, HeadRef, Intervention,
+    LensEvent, LensOptions, PassFilter, PatchRequest, PatchSite, PathRequest, Sampling, Site,
+    SteerDirection, TokenPhase,
 };
 use tl_engine::dense::changes::{self, Sizes};
 use tl_engine::{DenseEngine, DenseModel, EngineOptions, TokenizerFile};
@@ -1387,4 +1387,76 @@ fn a_dictionary_reads_features_and_changes_them() {
             factor: 0.0,
         })
         .is_err());
+}
+
+#[test]
+fn path_patching_follows_one_path() {
+    let Some(folder) = model_dir("pythia-70m") else {
+        return;
+    };
+    let engine = DenseEngine::load(&folder, EngineOptions::default()).unwrap();
+    let source = ids_of(&engine, "The capital of France is");
+    let target = ids_of(&engine, "The capital of Italy is");
+    let paris = ids_of(&engine, " Paris")[0];
+    let rome = ids_of(&engine, " Rome")[0];
+    let (layers, heads) = (6usize, 8usize);
+    let request = |receiver: Option<HeadRef>| PathRequest {
+        source: source.clone(),
+        target: target.clone(),
+        answer: paris,
+        wrong: Some(rome),
+        receiver,
+    };
+    let exact = engine
+        .patch(&PatchRequest {
+            source: source.clone(),
+            target: target.clone(),
+            answer: paris,
+            wrong: Some(rome),
+            sites: vec![PatchSite::Head],
+        })
+        .unwrap();
+    let direct = engine.path_patch(&request(None)).unwrap();
+    assert_eq!((direct.layers, direct.heads), (layers as u32, heads as u32));
+    assert_eq!(direct.target_metric, exact.target_metric);
+    // Nothing reads what the last layer's attention writes but the output (this model's MLP reads the
+    // stream entering the layer), so for its heads the direct path is the whole effect.
+    for head in 0..heads {
+        let cell = (layers - 1) * heads + head;
+        assert!(
+            (direct.values[cell] - exact.grids[0].values[cell]).abs() < 2e-3,
+            "head {head}: {} on the direct path, {} patched",
+            direct.values[cell],
+            exact.grids[0].values[cell]
+        );
+    }
+    // Earlier heads also act through later ones, so some direct effect differs from the whole.
+    assert!((0..(layers - 1) * heads)
+        .any(|cell| (direct.values[cell] - exact.grids[0].values[cell]).abs() > 0.05));
+
+    // Into a receiver: only earlier heads have a path, and some path moves the answer.
+    let receiver = HeadRef { layer: 4, head: 2 };
+    let through = engine.path_patch(&request(Some(receiver))).unwrap();
+    for cell in 4 * heads..layers * heads {
+        assert_eq!(through.values[cell], through.target_metric);
+    }
+    assert!(through.values.iter().all(|value| value.is_finite()));
+    assert!(through.values[..4 * heads]
+        .iter()
+        .any(|value| (value - through.target_metric).abs() > 1e-3));
+
+    // The same prompt twice: no path changes anything.
+    let same = engine
+        .path_patch(&PathRequest {
+            source: target.clone(),
+            ..request(Some(receiver))
+        })
+        .unwrap();
+    for value in &same.values {
+        assert!((value - same.target_metric).abs() < 1e-4);
+    }
+    assert!(matches!(
+        engine.path_patch(&request(Some(HeadRef { layer: 9, head: 0 }))),
+        Err(EngineError::Invalid(_))
+    ));
 }

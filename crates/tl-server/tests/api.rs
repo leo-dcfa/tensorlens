@@ -634,6 +634,17 @@ async fn circuit_routes_check_their_arguments_and_pass_on_the_engines_refusal() 
             ),
             StatusCode::BAD_REQUEST,
         ),
+        (
+            post(
+                "/lens/path",
+                &json!({ "source": "a", "target": "b", "answer": "a" }),
+            ),
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
+            post("/lens/path", &json!({ "source": "a", "target": "b" })),
+            StatusCode::BAD_REQUEST,
+        ),
         (get("/lens/contrast?layer=0"), StatusCode::BAD_REQUEST),
         (
             get("/lens/features?position=0"),

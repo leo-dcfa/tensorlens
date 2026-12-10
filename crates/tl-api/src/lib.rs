@@ -461,6 +461,44 @@ pub struct PatchResult {
     pub grids: Vec<PatchGrid>,
 }
 
+/// One attention head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HeadRef {
+    pub layer: u16,
+    pub head: u16,
+}
+
+/// Path patching between two prompts: which heads matter to one later head, or to the output, directly.
+///
+/// For each sender head in turn, the target prompt is run with the sender's output replaced by the one it
+/// had on `source`, but only along the direct path into the receiver: everything between the two is held
+/// at what it was on the target run, so the receiver reads the stream as if only the sender had changed.
+/// What the receiver then writes is put into an otherwise unchanged target run, and the metric is read as
+/// in [`PatchRequest`]. With no receiver, the path is the sender straight to the output.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathRequest {
+    pub source: Vec<u32>,
+    /// As many tokens as `source`.
+    pub target: Vec<u32>,
+    pub answer: u32,
+    #[serde(default)]
+    pub wrong: Option<u32>,
+    /// The head the paths lead into; the output when absent.
+    #[serde(default)]
+    pub receiver: Option<HeadRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathResult {
+    pub source_metric: f32,
+    pub target_metric: f32,
+    pub layers: u32,
+    pub heads: u32,
+    /// `[layer][head]`, row major: the metric with that sender patched along its path into the receiver.
+    /// A head at or after the receiver's layer has no path into it and keeps the target's metric.
+    pub values: Vec<f32>,
+}
+
 /// A direct logit attribution: one prompt, one position, the logit of `answer` minus the logit of `wrong`
 /// when one is given. Interventions that are active apply to the run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -663,6 +701,15 @@ pub trait Engine: Send + Sync {
         let _ = request;
         Err(EngineError::Unsupported(
             "this engine cannot patch activations between prompts".to_string(),
+        ))
+    }
+
+    /// Path patching: every earlier head's effect on the metric through one receiver head, or straight
+    /// to the output.
+    fn path_patch(&self, request: &PathRequest) -> Result<PathResult> {
+        let _ = request;
+        Err(EngineError::Unsupported(
+            "this engine does not support path patching".to_string(),
         ))
     }
 

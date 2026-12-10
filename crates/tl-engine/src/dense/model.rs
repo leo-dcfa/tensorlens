@@ -464,6 +464,15 @@ impl DenseModel {
         (visits, attention)
     }
 
+    /// What the heads of `layer` write (before the output projection) when the layer reads the stream
+    /// `x` for a whole sequence of `rows` positions.
+    pub(crate) fn head_outputs(&self, layer: usize, x: &[f32], rows: usize) -> Vec<f32> {
+        let norm = &self.layers[layer].attention_norm;
+        let normed = layer_norm(x, self.spec.hidden, &norm.weight, &norm.bias, self.spec.eps);
+        self.attend(layer, &normed, rows, &mut self.new_state(), false)
+            .0
+    }
+
     /// The final layer norm of a stream, `rows x hidden`.
     pub(crate) fn final_state(&self, x: &[f32]) -> Vec<f32> {
         layer_norm(

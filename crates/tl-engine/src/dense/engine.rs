@@ -9,10 +9,10 @@ use anyhow::Result as AnyResult;
 use parking_lot::Mutex;
 use tl_api::{
     ActiveIntervention, AttentionPattern, AttributeRequest, Attribution, Capture, CaptureRequest,
-    ChatMessage, Engine, EngineError, FeatureDetail, FeatureExample, FeatureHit, FeatureReading,
-    GenerateRequest, GenerateSummary, Intervention, KernelSlot, LensEvent, ModelInfo, PassFilter,
-    PatchRequest, PatchResult, Result, Site, SteerDirection, TensorInfo, TensorStats, TokenInfo,
-    VisitInfo, VisitStage,
+    ChatMessage, Engine, EngineError, FeatureDetail, FeatureHit, FeatureReading, GenerateRequest,
+    GenerateSummary, Intervention, KernelSlot, LensEvent, ModelInfo, PassFilter, PatchRequest,
+    PatchResult, PathRequest, PathResult, Result, Site, SteerDirection, TensorInfo, TensorStats,
+    TokenInfo, VisitInfo, VisitStage,
 };
 
 use crate::dense::attribute;
@@ -22,6 +22,7 @@ use crate::dense::dictionary::{self, Dictionary};
 use crate::dense::grad;
 use crate::dense::model::{DenseModel, DenseState, Forward};
 use crate::dense::patch;
+use crate::dense::path;
 use crate::engine::{EngineOptions, MAX_STORED_POSITIONS};
 use crate::inkling::browser::dense_stats;
 use crate::inkling::lens::LensCandidate;
@@ -453,6 +454,7 @@ impl Engine for DenseEngine {
                 "attribution",
                 "capture",
                 "patch_estimate",
+                "path",
             ]
             .map(str::to_string)
             .to_vec(),
@@ -628,6 +630,10 @@ impl Engine for DenseEngine {
         patch::sweep(&self.model, request, &self.compiled()?)
     }
 
+    fn path_patch(&self, request: &PathRequest) -> Result<PathResult> {
+        path::sweep(&self.model, request, &self.compiled()?)
+    }
+
     fn patch_estimate(&self, request: &PatchRequest) -> Result<PatchResult> {
         let scaled = self
             .state
@@ -704,13 +710,7 @@ impl Engine for DenseEngine {
             feature,
             promotes: order[..keep].iter().map(pair).collect(),
             suppresses: order[order.len() - keep..].iter().rev().map(pair).collect(),
-            examples: examples
-                .into_iter()
-                .map(|(tokens, activations)| FeatureExample {
-                    tokens,
-                    activations,
-                })
-                .collect(),
+            examples,
             corpus: corpus as u32,
         })
     }

@@ -58,6 +58,9 @@ result.top("head")                        # [(layer, head, restored), ...] stron
 fast = lens.patching("The capital of France is", "The capital of Italy is", " Paris", " Rome",
                      estimate=True)       # attribution patching: the same grids from one backward pass
 
+direct = lens.path_patching(clean, corrupted, " Mary", " John")              # [layer, head]: straight to the output
+into = lens.path_patching(clean, corrupted, " Mary", " John", receiver=(9, 9))   # through head 9 of layer 9
+
 values = lens.activation(visit=3, position=3)             # from the run just made
 with lens.patch(layer=3, position=3, values=values):      # the same patch, by hand
     lens.generate("The capital of Italy is", max_tokens=1)

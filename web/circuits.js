@@ -49,6 +49,13 @@
     steerSide: document.getElementById('steer-side'),
     steerPlain: document.getElementById('steer-plain'),
     steerSteered: document.getElementById('steer-steered'),
+    pathPanel: document.getElementById('path-panel'),
+    pathForm: document.getElementById('path-form'),
+    pathWidth: document.getElementById('path-width'),
+    pathDepth: document.getElementById('path-depth'),
+    pathSummary: document.getElementById('path-summary'),
+    pathWrap: document.getElementById('path-wrap'),
+    pathCanvas: document.getElementById('path-canvas'),
     patchPanel: document.getElementById('patch-panel'),
     patchForm: document.getElementById('patch-form'),
     patchSource: document.getElementById('patch-source'),
@@ -74,6 +81,11 @@
     patchExact: null,
     patchEstimate: null,
     patchToken: 0,
+    /// The circuit traced by path patching: {layers, heads, answer, wrong, body, nodes: {'L.H': {layer,
+    /// head, traced}}, edges: [{from: 'L.H', to: 'L.H' or 'out', effect}]}.
+    path: null,
+    pathToken: 0,
+    geomG: { left: 64, top: 26, cellW: 46, cellH: 22, out: 70 },
     /// The last prompt set: {layers, points, explained, site, entries: [{label, text}], labels}.
     capture: null,
     captureTimer: null,
@@ -1024,6 +1036,226 @@
   el.captureCanvas.addEventListener('mouseleave', hideTip);
 
   // -------------------------------------------------------------------------------------------
+  // The circuit: path patching, drawn as a graph
+  // -------------------------------------------------------------------------------------------
+
+  function pathKey(layer, head) {
+    return layer + '.' + head;
+  }
+
+  function pathPlace(key) {
+    const geom = C.geomG;
+    const graph = C.path;
+    if (key === 'out') {
+      return {
+        x: geom.left + graph.layers * geom.cellW + geom.out / 2,
+        y: geom.top + (graph.heads * geom.cellH) / 2,
+      };
+    }
+    const node = graph.nodes[key];
+    return {
+      x: geom.left + node.layer * geom.cellW + geom.cellW / 2,
+      y: geom.top + node.head * geom.cellH + geom.cellH / 2,
+    };
+  }
+
+  function drawPath() {
+    const graph = C.path;
+    el.pathWrap.hidden = !graph;
+    if (!graph) return;
+    const geom = C.geomG;
+    const ctx = sized(
+      el.pathCanvas,
+      geom.left + graph.layers * geom.cellW + geom.out + 60,
+      geom.top + graph.heads * geom.cellH + 30
+    );
+    ctx.font = '11px ui-monospace, monospace';
+    ctx.textBaseline = 'middle';
+    // Every head as a faint dot, a column per layer.
+    for (let layer = 0; layer < graph.layers; layer += 1) {
+      ctx.fillStyle = '#8792a4';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(layer), geom.left + layer * geom.cellW + geom.cellW / 2, 10);
+      ctx.fillStyle = '#2b3445';
+      for (let head = 0; head < graph.heads; head += 1) {
+        ctx.beginPath();
+        ctx.arc(geom.left + layer * geom.cellW + geom.cellW / 2,
+          geom.top + head * geom.cellH + geom.cellH / 2, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.fillStyle = '#8792a4';
+    ctx.textAlign = 'right';
+    ctx.fillText('layer', geom.left - 8, 10);
+    for (let head = 0; head < graph.heads; head += 1) {
+      ctx.fillText('head ' + head, geom.left - 8, geom.top + head * geom.cellH + geom.cellH / 2);
+    }
+    const most = graph.edges.reduce(function (top, edge) { return Math.max(top, Math.abs(edge.effect)); }, 1e-6);
+    graph.edges.forEach(function (edge) {
+      const from = pathPlace(edge.from);
+      const to = pathPlace(edge.to);
+      ctx.strokeStyle = edge.effect >= 0 ? 'rgba(79, 209, 197, 0.75)' : 'rgba(237, 137, 54, 0.75)';
+      ctx.lineWidth = 1 + 6 * Math.abs(edge.effect) / most;
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      // Bend the line so that paths between the same columns do not lie on each other.
+      ctx.quadraticCurveTo((from.x + to.x) / 2, (from.y + to.y) / 2 - 18, to.x, to.y);
+      ctx.stroke();
+    });
+    ctx.lineWidth = 1;
+    Object.keys(graph.nodes).forEach(function (key) {
+      const node = graph.nodes[key];
+      const place = pathPlace(key);
+      ctx.fillStyle = node.traced ? '#e2e8f0' : '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(place.x, place.y, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.textAlign = 'left';
+      ctx.fillText(key, place.x + 8, place.y - 8);
+    });
+    const out = pathPlace('out');
+    ctx.fillStyle = '#f5c542';
+    ctx.beginPath();
+    ctx.arc(out.x, out.y, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.textAlign = 'left';
+    ctx.fillText('“' + app.displayToken(graph.answer) + '”', out.x + 11, out.y);
+  }
+
+  function askPath(receiver) {
+    const body = Object.assign({}, C.path.body);
+    if (receiver) body.receiver = receiver;
+    return app.apiJson('/lens/path', { method: 'POST', body: JSON.stringify(body) });
+  }
+
+  /// Add the strongest senders into `to` ('out' or a node's key) to the graph; answer with the new nodes.
+  function addSenders(reply, to, width) {
+    const graph = C.path;
+    const gap = reply.source_metric - reply.target_metric;
+    const ranked = reply.values.map(function (value, index) {
+      return { index: index, effect: gap === 0 ? 0 : (value - reply.target_metric) / gap };
+    }).sort(function (a, b) { return Math.abs(b.effect) - Math.abs(a.effect); });
+    const fresh = [];
+    ranked.slice(0, width).forEach(function (entry) {
+      // A path that closes under 1% of the gap is not worth a line.
+      if (Math.abs(entry.effect) < 0.01) return;
+      const layer = Math.floor(entry.index / reply.heads);
+      const head = entry.index % reply.heads;
+      const key = pathKey(layer, head);
+      if (!graph.nodes[key]) {
+        graph.nodes[key] = { layer: layer, head: head, traced: false };
+        fresh.push(key);
+      }
+      if (!graph.edges.some(function (edge) { return edge.from === key && edge.to === to; })) {
+        graph.edges.push({ from: key, to: to, effect: entry.effect });
+      }
+    });
+    return fresh;
+  }
+
+  async function traceInto(key, width) {
+    const node = C.path.nodes[key];
+    if (node.traced || node.layer === 0) {
+      node.traced = true;
+      return [];
+    }
+    const reply = await askPath({ layer: node.layer, head: node.head });
+    node.traced = true;
+    return addSenders(reply, key, width);
+  }
+
+  function describePath(busy) {
+    const graph = C.path;
+    const name = 'logit(“' + app.displayToken(graph.answer) + '”)' +
+      (graph.wrong ? ' − logit(“' + app.displayToken(graph.wrong) + '”)' : '');
+    el.pathSummary.textContent = (busy ? 'tracing… ' : '') + name + ' · ' + Object.keys(graph.nodes).length +
+      ' heads, ' + graph.edges.length + ' paths · a line is how much of the gap between the prompts the ' +
+      'path closes · click a head to trace what feeds it';
+  }
+
+  el.pathForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    const token = (C.pathToken += 1);
+    const width = Math.max(1, Math.min(8, Number(el.pathWidth.value) || 4));
+    const depth = Math.max(1, Math.min(4, Number(el.pathDepth.value) || 2));
+    const body = {
+      source: el.patchSource.value,
+      target: el.patchTarget.value,
+      answer: el.patchAnswer.value,
+    };
+    if (el.patchWrong.value) body.wrong = el.patchWrong.value;
+    C.path = { body: body, nodes: {}, edges: [], layers: 0, heads: 0 };
+    el.pathSummary.textContent = 'tracing…';
+    try {
+      const direct = await askPath(null);
+      if (token !== C.pathToken) return;
+      Object.assign(C.path, {
+        layers: direct.layers, heads: direct.heads, answer: direct.answer, wrong: direct.wrong,
+      });
+      let frontier = addSenders(direct, 'out', width);
+      drawPath();
+      describePath(true);
+      for (let step = 1; step < depth; step += 1) {
+        const next = [];
+        for (const key of frontier) {
+          const fresh = await traceInto(key, width);
+          if (token !== C.pathToken) return;
+          fresh.forEach(function (found) { next.push(found); });
+          drawPath();
+          describePath(true);
+        }
+        frontier = next;
+      }
+      describePath(false);
+    } catch (error) {
+      if (token !== C.pathToken) return;
+      C.path = null;
+      el.pathSummary.textContent = String(error.message || error);
+      drawPath();
+    }
+  });
+
+  function pathNodeAt(event) {
+    if (!C.path) return null;
+    const box = el.pathCanvas.getBoundingClientRect();
+    const x = event.clientX - box.left;
+    const y = event.clientY - box.top;
+    return Object.keys(C.path.nodes).find(function (key) {
+      const place = pathPlace(key);
+      return (place.x - x) * (place.x - x) + (place.y - y) * (place.y - y) <= 81;
+    }) || null;
+  }
+  el.pathCanvas.addEventListener('mousemove', function (event) {
+    const key = pathNodeAt(event);
+    if (!key) return hideTip();
+    const lines = ['head ' + C.path.nodes[key].head + ' of layer ' + C.path.nodes[key].layer];
+    C.path.edges.forEach(function (edge) {
+      const share = (edge.effect * 100).toFixed(0) + '% of the gap';
+      if (edge.from === key) lines.push('→ ' + (edge.to === 'out' ? 'the output' : edge.to) + ': ' + share);
+      if (edge.to === key) lines.push('← ' + edge.from + ': ' + share);
+    });
+    if (!C.path.nodes[key].traced) lines.push('click to trace what feeds it');
+    showTip(event, lines.join('\n'));
+  });
+  el.pathCanvas.addEventListener('mouseleave', hideTip);
+  el.pathCanvas.addEventListener('click', function (event) {
+    const key = pathNodeAt(event);
+    if (!key || C.path.nodes[key].traced) return;
+    const token = C.pathToken;
+    const width = Math.max(1, Math.min(8, Number(el.pathWidth.value) || 4));
+    describePath(true);
+    traceInto(key, width).then(
+      function () {
+        if (token !== C.pathToken) return;
+        drawPath();
+        describePath(false);
+      },
+      function (error) { app.setStatus(String(error.message || error)); }
+    );
+  });
+
+  // -------------------------------------------------------------------------------------------
   // Sparse autoencoder features
   // -------------------------------------------------------------------------------------------
 
@@ -1260,6 +1492,7 @@
 
   function update(kind) {
     el.patchPanel.hidden = !has('patch');
+    el.pathPanel.hidden = !has('path');
     el.capturePanel.hidden = !has('capture');
     if (kind === 'start') drawCapture();
     if (kind === 'reset') {

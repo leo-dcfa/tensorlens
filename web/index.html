@@ -193,6 +193,24 @@ The exact sweep runs the model once per cell. The estimate (attribution patching
     <div id="patch-wrap" class="canvas-wrap small" hidden><canvas id="patch-canvas"></canvas></div>
   </section>
 
+  <section class="panel" id="path-panel" hidden>
+    <div class="row">
+      <strong><span class="tip" tabindex="0" data-tip="Patching shows which heads matter. Path patching shows how they are wired.
+
+It uses the two prompts and the answer of the patching panel above. First, every head&#x27;s output is swapped for the one it had on the source prompt along its direct path to the output only, with everything else held still: the heads with the largest effect write the answer themselves. Then the same is done along the path into each of those heads, to find the heads that feed them, and so on.
+
+Each column is a layer and each dot a head. A line is a path: teal when it moves the answer towards the source&#x27;s, orange when it moves it away, thicker the more of the gap it closes. Click a head to trace what feeds it.">circuit</span></strong>
+      <span class="muted">which heads write the answer, and which heads feed them</span>
+    </div>
+    <form id="path-form" class="patch-form">
+      <label>heads per step <input id="path-width" class="narrow" type="number" min="1" max="8" value="4"></label>
+      <label>steps <input id="path-depth" class="narrow" type="number" min="1" max="4" value="2"></label>
+      <button type="submit" class="primary">Trace the circuit</button>
+    </form>
+    <div id="path-summary" class="muted patch-summary">Uses the source, target and answer of the patching panel.</div>
+    <div class="canvas-wrap" id="path-wrap" hidden><canvas id="path-canvas"></canvas></div>
+  </section>
+
   <section class="panel" id="capture-panel" hidden>
     <div class="row">
       <strong><span class="tip" tabindex="0" data-tip="Run a set of prompts and look at where the model puts them.
