@@ -84,6 +84,11 @@ pub struct ModelInfo {
     /// is its messages joined, nothing more.
     #[serde(default = "yes")]
     pub chat: bool,
+    /// What this engine can do beyond the three sites: `"attention"` (attention patterns can be read),
+    /// `"heads"` (a head can be scaled or ablated), `"patch"` (activations can be patched, and a patching
+    /// sweep run between two prompts), `"logits"` (logits of the last request can be read).
+    #[serde(default)]
+    pub features: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -304,6 +309,25 @@ pub enum Intervention {
     },
     /// Run the looped core this many times instead of the model's own count (1..=num_passes).
     LoopPasses { passes: u8 },
+    /// Multiply one attention head's output by `factor` (0 ablates the head). It applies to what the head
+    /// writes before the layer's output projection mixes the heads, at every position.
+    ScaleHead {
+        layer: u16,
+        head: u16,
+        factor: f32,
+        #[serde(default)]
+        passes: PassFilter,
+    },
+    /// Replace a site's activation at one token position by `values` (length `hidden_size`): an activation
+    /// read from another run (activation patching), a mean over runs, or any vector.
+    Patch {
+        layer: u16,
+        site: Site,
+        position: u32,
+        values: Vec<f32>,
+        #[serde(default)]
+        passes: PassFilter,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -348,6 +372,75 @@ pub struct TensorStats {
     pub max: f32,
     pub mean: f32,
     pub rms: f32,
+}
+
+/// The attention weights of one visit of the most recent request: for every head, how much each query
+/// position read from each source position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttentionPattern {
+    pub visit: u16,
+    pub heads: u16,
+    /// The query positions covered are `first_query..first_query + queries`.
+    pub first_query: u32,
+    pub queries: u32,
+    /// Every query row covers source positions `0..sources`.
+    pub sources: u32,
+    /// `[head][query][source]`, row major. A row sums to 1; a source after its query is 0.
+    pub weights: Vec<f32>,
+}
+
+/// What a patching sweep replaces, one cell at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatchSite {
+    /// The residual stream entering a layer, at one position: a `layers x positions` grid.
+    ResidPre,
+    /// What attention adds, at one position: a `layers x positions` grid.
+    AttnOut,
+    /// What the MLP adds, at one position: a `layers x positions` grid.
+    MlpOut,
+    /// One head's output, at every position: a `layers x heads` grid.
+    Head,
+}
+
+/// Activation patching between two prompts.
+///
+/// The engine runs `source` and `target`, then runs `target` again once per cell with one activation
+/// replaced by the one `source` had in the same place, and reports the metric each time. The metric is the
+/// logit of `answer` at the last position, minus the logit of `wrong` when one is given. Interventions that
+/// are active apply to every run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PatchRequest {
+    /// The tokens of the run activations are taken from.
+    pub source: Vec<u32>,
+    /// The tokens of the run that is patched; as many as `source`.
+    pub target: Vec<u32>,
+    pub answer: u32,
+    #[serde(default)]
+    pub wrong: Option<u32>,
+    pub sites: Vec<PatchSite>,
+}
+
+/// The metric after patching each cell of one site's grid.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PatchGrid {
+    pub site: PatchSite,
+    /// Layers.
+    pub rows: u32,
+    /// Positions, or heads for [`PatchSite::Head`].
+    pub columns: u32,
+    /// `[row][column]`, row major.
+    pub values: Vec<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PatchResult {
+    /// The metric of the unpatched `source` run.
+    pub source_metric: f32,
+    /// The metric of the unpatched `target` run.
+    pub target_metric: f32,
+    /// One grid per requested site, in the order asked.
+    pub grids: Vec<PatchGrid>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -416,6 +509,31 @@ pub trait Engine: Send + Sync {
     /// The activation at `site` of `visit` for token `position` of the most recent request (length
     /// `hidden_size`). Engines keep this for the last request only.
     fn read_activation(&self, visit: u16, site: Site, position: u32) -> Result<Vec<f32>>;
+
+    /// The attention weights of `visit` in the most recent request: every query position the engine kept,
+    /// or only `position`.
+    fn read_attention(&self, visit: u16, position: Option<u32>) -> Result<AttentionPattern> {
+        let _ = (visit, position);
+        Err(EngineError::Unsupported(
+            "this engine does not expose attention patterns".to_string(),
+        ))
+    }
+
+    /// The logits of `tokens` at `position` of the most recent request (the model's real output there).
+    fn read_logits(&self, position: u32, tokens: &[u32]) -> Result<Vec<f32>> {
+        let _ = (position, tokens);
+        Err(EngineError::Unsupported(
+            "this engine does not keep the logits of a request".to_string(),
+        ))
+    }
+
+    /// Run an activation patching sweep between two prompts. It leaves the last request as it was.
+    fn patch(&self, request: &PatchRequest) -> Result<PatchResult> {
+        let _ = request;
+        Err(EngineError::Unsupported(
+            "this engine cannot patch activations between prompts".to_string(),
+        ))
+    }
 
     fn kernels(&self) -> Vec<KernelSlot>;
     fn set_kernel(&self, op: &str, implementation: &str) -> Result<()>;

@@ -168,6 +168,97 @@ class ClientTest(unittest.TestCase):
             tensorlens.connect("http://127.0.0.1:9", timeout=2)
         self.assertIsNone(caught.exception.status)
 
+    def test_what_the_engine_lacks_is_refused(self):
+        self.assertEqual(self.lens.info["features"], [])
+        for call in (
+            lambda: self.lens.attention(0),
+            lambda: self.lens.logits(0, [1, 2]),
+            lambda: self.lens.ablate_head(0, 0),
+            lambda: self.lens.patching([1, 2], [1, 3], 1),
+        ):
+            with self.assertRaises(tensorlens.TensorlensError) as caught:
+                call()
+            self.assertEqual(caught.exception.status, 501)
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.patching("a", "b", " c", sites=["nowhere"])
+
+
+MODEL = Path(os.environ.get("TENSORLENS_TEST_MODEL", ROOT / "models" / "pythia-70m"))
+
+
+@unittest.skipUnless(BINARY.exists() and (MODEL / "model.safetensors").exists(),
+                     f"no engine binary at {BINARY} or no model at {MODEL}")
+class CircuitTest(unittest.TestCase):
+    """Attention, head ablation and patching, against a real small model (pythia-70m in models/)."""
+
+    @classmethod
+    def setUpClass(cls):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        cls.server = subprocess.Popen(
+            [str(BINARY), "serve", "--model", str(MODEL), "--port", str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        cls.lens = tensorlens.Client(f"http://127.0.0.1:{port}")
+        for _ in range(400):
+            try:
+                cls.lens.info
+                return
+            except tensorlens.TensorlensError:
+                time.sleep(0.05)
+        cls.tearDownClass()
+        raise RuntimeError("the engine did not start")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.terminate()
+        cls.server.wait(timeout=10)
+
+    def setUp(self):
+        self.lens.clear()
+
+    def test_attention_is_a_distribution_over_earlier_tokens(self):
+        run = self.lens.generate("The capital of France is", max_tokens=1)
+        positions = run.prompt_tokens + 1
+        heads = self.lens.info["attention_heads"]
+        pattern = self.lens.attention(2)
+        self.assertEqual(pattern.shape, (heads, positions, positions))
+        np.testing.assert_allclose(pattern.sum(-1), 1.0, atol=2e-3)
+        self.assertEqual(np.triu(pattern, 1).max(), 0.0)
+        np.testing.assert_array_equal(self.lens.attention(2, position=3), pattern[:, 3, :4])
+
+    def test_ablating_a_head_changes_the_logits_and_goes_away(self):
+        tokens = [" Paris", " the"]
+        self.lens.generate("The capital of France is", max_tokens=1)
+        plain = self.lens.logits(4, tokens)
+        with self.lens.ablate_head(layer=3, head=1):
+            self.lens.generate("The capital of France is", max_tokens=1)
+            self.assertGreater(np.abs(self.lens.logits(4, tokens) - plain).max(), 1e-2)
+        self.lens.generate("The capital of France is", max_tokens=1)
+        np.testing.assert_array_equal(self.lens.logits(4, tokens), plain)
+
+    def test_a_sweep_finds_where_the_country_is_and_matches_a_patch_by_hand(self):
+        source, target = "The capital of France is", "The capital of Italy is"
+        result = self.lens.patching(source, target, " Paris", " Rome")
+        layers = self.lens.info["num_layers"]
+        self.assertEqual(result.grids["resid_pre"].shape, (layers, 5))
+        self.assertEqual(result.grids["head"].shape, (layers, self.lens.info["attention_heads"]))
+        self.assertGreater(result.source_metric, result.target_metric)
+        restored = result.restored("resid_pre")
+        # Only the country differs: early on it is all at the country's position, at the end at the last.
+        self.assertAlmostEqual(float(restored[0, 3]), 1.0, places=3)
+        self.assertLess(np.abs(restored[:, :3]).max(), 1e-3)
+        self.assertGreater(float(restored[-1, 4]), 0.5)
+        self.assertEqual(result.top("resid_pre", 1)[0][1], 3)
+
+        self.lens.generate(source, max_tokens=1)
+        values = self.lens.activation(visit=3, position=3)
+        with self.lens.patch(layer=3, position=3, values=values):
+            self.lens.generate(target, max_tokens=1)
+            paris, rome = self.lens.logits(4, [" Paris", " Rome"])
+        self.assertAlmostEqual(float(paris - rome), float(result.grids["resid_pre"][3, 3]), delta=2e-2)
+
 
 if __name__ == "__main__":
     unittest.main()

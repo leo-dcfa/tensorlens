@@ -688,3 +688,39 @@ strong.busy::before {
   display: block;
   cursor: pointer;
 }
+
+#attention-canvas,
+#patch-canvas {
+  display: block;
+}
+
+.patch-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+}
+
+.patch-form label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.patch-form input[type="text"] {
+  width: 300px;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.patch-form input.narrow {
+  width: 90px;
+}
+
+.patch-summary {
+  margin: 4px 0 8px;
+  font-size: 13px;
+}

@@ -14,13 +14,15 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 use tl_api::{
-    ActiveIntervention, Intervention, KernelSlot, Site, TensorInfo, TensorStats, TokenInfo,
+    ActiveIntervention, AttentionPattern, Engine, Intervention, KernelSlot, PatchRequest,
+    PatchSite, Site, TensorInfo, TensorStats, TokenInfo,
 };
 use tokio_stream::wrappers::BroadcastStream;
 
 const INDEX_HTML: &str = include_str!("../../../web/index.html");
 const APP_JS: &str = include_str!("../../../web/app.js");
 const VIEWS_JS: &str = include_str!("../../../web/views.js");
+const CIRCUITS_JS: &str = include_str!("../../../web/circuits.js");
 const STYLE_CSS: &str = include_str!("../../../web/style.css");
 const LOGO_SVG: &str = include_str!("../../../web/logo.svg");
 
@@ -249,6 +251,154 @@ fn parse_site(raw: &str) -> ApiResult<Site> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Attention, logits, patching
+// ---------------------------------------------------------------------------------------------
+
+/// The attention weights of one visit of the last request: every position, or `position` only.
+pub(crate) async fn attention(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<AttentionPattern>> {
+    let visit = number::<u16>(&params, "visit")?;
+    let position = match params.contains_key("position") {
+        true => Some(number::<u32>(&params, "position")?),
+        false => None,
+    };
+    Ok(Json(state.engine().read_attention(visit, position)?))
+}
+
+/// Tokens given as text (tokenized) or as a list of ids.
+fn tokens_of(engine: &dyn Engine, value: &Value, what: &str) -> ApiResult<Vec<TokenInfo>> {
+    match value {
+        Value::String(text) => Ok(engine.tokenize(text)?),
+        Value::Array(ids) => ids
+            .iter()
+            .map(|id| token_of(engine, id, what))
+            .collect::<ApiResult<Vec<TokenInfo>>>(),
+        _ => Err(ApiError::invalid(format!(
+            "{what} must be a text or a list of token ids"
+        ))),
+    }
+}
+
+/// One token given as its text (which must be exactly one token) or as its id.
+fn token_of(engine: &dyn Engine, value: &Value, what: &str) -> ApiResult<TokenInfo> {
+    match value {
+        Value::String(text) => {
+            let mut tokens = engine.tokenize(text)?;
+            if tokens.len() != 1 {
+                return Err(ApiError::invalid(format!(
+                    "{what} must be one token, but {text:?} is {}: {:?}",
+                    tokens.len(),
+                    tokens.iter().map(|token| &token.text).collect::<Vec<_>>()
+                )));
+            }
+            Ok(tokens.remove(0))
+        }
+        Value::Number(number) => {
+            let id = number
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .ok_or_else(|| ApiError::invalid(format!("{what}: {number} is not a token id")))?;
+            Ok(TokenInfo {
+                id,
+                text: engine.detokenize(&[id])?,
+            })
+        }
+        _ => Err(ApiError::invalid(format!(
+            "{what} must be a token's text or its id"
+        ))),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogitsRequest {
+    position: u32,
+    /// Each a token's text or its id.
+    tokens: Vec<Value>,
+}
+
+/// The logits of some tokens at one position of the last request.
+pub(crate) async fn logits(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<Value>> {
+    let request: LogitsRequest = serde_json::from_slice(&body)
+        .map_err(|error| ApiError::invalid(format!("invalid logits request: {error}")))?;
+    let engine = state.engine();
+    let tokens = request
+        .tokens
+        .iter()
+        .map(|token| token_of(engine.as_ref(), token, "a token"))
+        .collect::<ApiResult<Vec<TokenInfo>>>()?;
+    let ids: Vec<u32> = tokens.iter().map(|token| token.id).collect();
+    let logits = engine.read_logits(request.position, &ids)?;
+    Ok(Json(json!({
+        "position": request.position,
+        "tokens": tokens,
+        "logits": logits,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchBody {
+    /// The prompt activations are taken from: a text or token ids.
+    source: Value,
+    /// The prompt that is patched: a text or token ids, as many tokens as `source`.
+    target: Value,
+    /// The token whose logit is measured: its text or its id.
+    answer: Value,
+    /// A token whose logit is subtracted, if any.
+    #[serde(default)]
+    wrong: Option<Value>,
+    /// The sites to sweep; all four when absent.
+    #[serde(default)]
+    sites: Option<Vec<PatchSite>>,
+}
+
+/// Activation patching between two prompts. It takes its turn in the generation queue.
+pub(crate) async fn patch(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<Value>> {
+    let body: PatchBody = serde_json::from_slice(&body)
+        .map_err(|error| ApiError::invalid(format!("invalid patch request: {error}")))?;
+    let _turn = state.queue().await;
+    let engine = state.engine();
+    let source = tokens_of(engine.as_ref(), &body.source, "source")?;
+    let target = tokens_of(engine.as_ref(), &body.target, "target")?;
+    let answer = token_of(engine.as_ref(), &body.answer, "answer")?;
+    let wrong = body
+        .wrong
+        .as_ref()
+        .filter(|value| !value.is_null())
+        .map(|value| token_of(engine.as_ref(), value, "wrong"))
+        .transpose()?;
+    let request = PatchRequest {
+        source: source.iter().map(|token| token.id).collect(),
+        target: target.iter().map(|token| token.id).collect(),
+        answer: answer.id,
+        wrong: wrong.as_ref().map(|token| token.id),
+        sites: body.sites.unwrap_or_else(|| {
+            vec![
+                PatchSite::ResidPre,
+                PatchSite::AttnOut,
+                PatchSite::MlpOut,
+                PatchSite::Head,
+            ]
+        }),
+    };
+    let result = tokio::task::spawn_blocking(move || engine.patch(&request))
+        .await
+        .map_err(|error| ApiError::internal(format!("the patching sweep failed: {error}")))??;
+    Ok(Json(json!({
+        "source_tokens": source,
+        "target_tokens": target,
+        "answer": answer,
+        "wrong": wrong,
+        "source_metric": result.source_metric,
+        "target_metric": result.target_metric,
+        "grids": result.grids,
+    })))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Kernels and weights
 // ---------------------------------------------------------------------------------------------
 
@@ -324,6 +474,10 @@ pub(crate) async fn app_js() -> Response {
 
 pub(crate) async fn views_js() -> Response {
     asset("application/javascript; charset=utf-8", VIEWS_JS)
+}
+
+pub(crate) async fn circuits_js() -> Response {
+    asset("application/javascript; charset=utf-8", CIRCUITS_JS)
 }
 
 pub(crate) async fn style_css() -> Response {

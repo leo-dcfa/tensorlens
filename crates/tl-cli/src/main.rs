@@ -46,7 +46,7 @@ enum Command {
     /// Serve the HTTP API, the live lens feed and the dashboard.
     Serve {
         /// A model folder, or the name of a model TensorLens fetches itself (pythia-70m up to
-        /// pythia-12b). Default: pythia-70m, downloaded from Hugging Face on first use.
+        /// pythia-12b, gpt2). Default: pythia-70m, downloaded from Hugging Face on first use.
         ///
         /// Give it more than once (or comma-separated) to choose between models in the dashboard: the first
         /// is loaded at start-up, the others when they are selected. Fetched models already in the cache
@@ -509,14 +509,20 @@ fn estimate(spec: &str, backend: Backend) -> (u64, String) {
     const GIB: u64 = 1 << 30;
     let folder = Path::new(spec);
     if !folder.is_dir() {
-        // A fetchable model that is not downloaded yet: f16 weights, held as f32.
-        let weights = fetch::known_weight_bytes(spec).unwrap_or(0);
+        // A fetchable model that is not downloaded yet.
+        let weights = fetch::known_loaded_bytes(spec).unwrap_or(0);
         return (
-            weights * 2 + GIB / 4,
+            weights + GIB / 4,
             "CPU, downloaded when first selected".to_string(),
         );
     }
-    if tl_engine::PythiaConfig::matches(folder) {
+    if tl_engine::DenseModel::matches(folder) {
+        // Pythia stores f16 and GPT-2 f32; both are held as f32.
+        let widening = if tl_engine::Gpt2Config::matches(folder) {
+            1
+        } else {
+            2
+        };
         let weights: u64 = std::fs::read_dir(folder)
             .into_iter()
             .flatten()
@@ -530,7 +536,7 @@ fn estimate(spec: &str, backend: Backend) -> (u64, String) {
             .filter_map(|entry| entry.metadata().ok())
             .map(|meta| meta.len())
             .sum();
-        return (weights * 2 + GIB / 4, "CPU".to_string());
+        return (weights * widening + GIB / 4, "CPU".to_string());
     }
     match backend {
         Backend::Cpu => (45 * GIB, "CPU, about 45 GB of memory".to_string()),

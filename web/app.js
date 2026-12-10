@@ -896,13 +896,25 @@
       )
     );
 
-    dom.cellDetail.append(node('h3', null, 'lens candidates'));
+    // The lens reads the state on its way in, so even the last layer's row is not what the model says: the
+    // model's own choices are shown beside it.
+    dom.cellDetail.append(
+      node('h3', null, 'lens candidates · the state entering ' + (info ? 'layer ' + info.layer : 'this layer') + ', read early')
+    );
     const lens = node('div', 'bars');
     if (!trace.lens || !trace.lens.length) lens.append(node('div', 'muted', 'no lens candidates'));
     for (const candidate of trace.lens || []) {
       lens.append(barRow(JSON.stringify(candidate.token.text), candidate.prob, pct(candidate.prob)));
     }
     dom.cellDetail.append(lens);
+
+    dom.cellDetail.append(node('h3', null, 'output choices · what the model says after its last layer'));
+    const said = node('div', 'bars');
+    if (!column.next || !column.next.length) said.append(node('div', 'muted', 'no output recorded for this token'));
+    for (const candidate of column.next || []) {
+      said.append(barRow(JSON.stringify(candidate.token.text), candidate.prob, pct(candidate.prob)));
+    }
+    dom.cellDetail.append(said);
     lensChart(selected, column, trace);
 
     dom.cellDetail.append(node('h3', null, 'routed experts'));
@@ -1080,6 +1092,13 @@
         );
       case 'loop_passes':
         return 'run the core loop ' + entry.passes + ' pass(es)';
+      case 'scale_head':
+        return (
+          (entry.factor === 0 ? 'ablate' : 'scale') + ' head ' + entry.head + ' in layer ' + entry.layer +
+          (entry.factor === 0 ? '' : ' × ' + entry.factor) + passes
+        );
+      case 'patch':
+        return 'patch ' + entry.site + ' in layer ' + entry.layer + ' at position ' + entry.position + passes;
       default:
         return JSON.stringify(entry);
     }

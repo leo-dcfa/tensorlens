@@ -7,9 +7,10 @@ it serves. TensorLens goes the other way: every step between layers is a named p
 (live, while tokens are generated) and **changed** (switch an expert off, scale a dimension, steer the residual
 stream, run the loop fewer times) without restarting anything.
 
-> **Status: early.** Two model families. Pythia (small, the default, fetched on first run) on the CPU, and
-> Inkling 2 Mini on a CPU reference (about 3 tokens/s) or CUDA (about 50 tokens/s on an RTX 5090, 36 with the
-> lens drawn for every layer visit). See "What works".
+> **Status: early.** The focus is interpretability research on small models, not serving every model. Pythia
+> (the default, fetched on first run) and GPT-2 run on the CPU with attention patterns, head ablation and
+> activation patching. Inkling 2 Mini runs on a CPU reference (about 3 tokens/s) or CUDA (about 50 tokens/s on
+> an RTX 5090, 36 with the lens drawn for every layer visit). See "What works".
 
 ## See it
 
@@ -62,18 +63,21 @@ select it, and the running engine compiles it and uses it from the next token.
 |---|---|
 | `crates/tl-api` | the seam: `Engine` trait, lens events, interventions |
 | `crates/tl-engine` | weights, quant decoding, tokenizer, the model, the CPU reference backend |
-| `crates/tl-engine/src/pythia` | Pythia (GPT-NeoX) on the CPU |
+| `crates/tl-engine/src/dense` | the forward pass Pythia and GPT-2 share, with attention patterns, head ablation and patching |
+| `crates/tl-engine/src/pythia`, `gpt2` | the two families: reading a config and loading weights |
 | `crates/tl-engine/src/cuda` | the CUDA backend: driver bindings, `kernels.cu`, the forward pass on the GPU |
 | `kernels/` | an example replacement kernel |
 | `crates/tl-server` | OpenAI-compatible HTTP API, live lens WebSocket, intervention API, a mock engine |
 | `crates/tl-cli` | the `tensorlens` binary |
 | `web/` | the dashboard (plain HTML/JS, embedded in the binary, no network requests) |
+| `web/circuits.js` | its attention and patching panels |
 | `python/` | the Python client: traces and activations as numpy arrays, interventions, kernels |
 | `tools/demos` | how the recordings in this README are made |
 | `tests/fixtures/oracle` | reference activations from an independent implementation |
 | `tools/make_oracle.py` | how those fixtures were made |
-| `tests/fixtures/pythia-*` | Pythia activations and logits from Hugging Face transformers |
-| `tools/make_pythia_oracle.py` | how those fixtures were made |
+| `tests/fixtures/pythia-*`, `gpt2` | activations, attention weights and logits from Hugging Face transformers |
+| `tests/fixtures/gpt2-tiny` | a small GPT-2 with random weights, and the same from transformers for it |
+| `tools/make_dense_oracle.py` | how those fixtures were made |
 
 ## Models
 
@@ -84,6 +88,11 @@ GPT-NeoX models much interpretability work is done on. `tensorlens serve` with n
 comes from Hugging Face at a pinned revision, is checked against SHA-256 sums compiled into the binary, and is
 kept in `~/.cache/tensorlens` (or `$TENSORLENS_HOME`). `TENSORLENS_OFFLINE=1` forbids downloading. Pythia has
 no experts, no loop and no chat format: it continues text.
+
+**[GPT-2](https://huggingface.co/openai-community/gpt2)** (OpenAI, MIT): the model most published circuits
+were found in. `--model gpt2` fetches GPT-2 small (124M parameters, 548 MB) the same way, pinned and checked;
+the larger sizes load from a folder with their files. It shares Pythia's forward pass and everything that
+comes with it. Like Pythia it has no chat format: it continues text.
 
 **[Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini)**: a looped mixture-of-experts
 transformer (24 layers, the 12 core layers run three times, 128 routed experts per layer, 8 per token). A loop
@@ -97,10 +106,41 @@ Pythia, checked on an Apple M5 Max:
   (`tests/fixtures/pythia-70m`, `pythia-160m`): the residual stream, attention output and MLP output of every
   layer agree to a relative error below 3e-3 (both sides compute in f32; the difference is rounding order),
   the top token agrees at every position, and 24 greedy tokens are identical on three prompts.
-  `cargo test --release -p tl-engine --test pythia`.
+  `cargo test --release -p tl-engine --test dense`.
 - The lens, activation read-back, scaling a dimension or a sublayer and steering work as below; ablating an
   expert and changing loop passes are refused, since the model has neither. About 120 tokens/s for
   pythia-70m on the CPU.
+
+The circuit tools, on Pythia and GPT-2 (checked on pythia-70m and pythia-160m):
+
+- **Attention patterns.** For every layer and head, how much each token read from each earlier token, kept for
+  the last request (`GET /lens/attention`, `lens.attention(visit)` as `[head, query, source]`). Against
+  transformers the weights agree to 1e-2 on Pythia (its streams are large, so a last-bit difference moves a
+  weight in the third decimal). The dashboard shows the pinned token's row for every head of its layer.
+- **Heads.** One head can be scaled or switched off (`scale_head`, `lens.ablate_head(layer, head)`, or a click
+  on the head's name in the dashboard). With a head off, the logits agree with transformers running the same
+  ablation.
+- **Patching.** `patch` replaces a site's activation at one token position by any vector. A sweep between two
+  prompts runs inside the engine (`POST /lens/patch`, `lens.patching(source, target, answer, wrong)`): it runs
+  the target once per cell with one activation taken from the source, for the stream, attention and MLP of
+  every layer and position, and for every head. On pythia-70m, "The capital of France is" into "The capital of
+  Italy is" takes 0.2 s for all four grids and shows the country at its own position until layer 2, then
+  moving to the last position. A sweep agrees with the same patch done by hand through the interventions.
+- **Logits.** The logits of any tokens at any position of the last request (`POST /lens/logits`,
+  `lens.logits(position, [" Paris", " Rome"])`), which is what a logit difference is measured with.
+
+GPT-2:
+
+- **It is the published model.** Against transformers on the same weights (`tests/fixtures/gpt2`): every site
+  of every layer agrees to a relative error below 2e-5, every attention weight to 3e-5, the top token agrees
+  at every position, a head ablation gives the same logits, and 24 greedy tokens are identical on three
+  prompts. A small GPT-2 with random weights (`tests/fixtures/gpt2-tiny`) is checked the same way and needs no
+  download, so the GPT-2 pass is always tested.
+- **A published circuit shows up.** Indirect object identification (Wang et al., 2022) on "When Mary and John
+  went to the store, John gave a drink to": the model answers " Mary"; from the last token, heads 9.9, 9.6 and
+  10.0 (the paper's name movers) read " Mary"; and a patching sweep against the same sentence with "Mary gave"
+  ranks heads 8.10, 7.3, 7.9 and 8.6 (its S-inhibition heads) and 5.5 (induction) highest, with 10.7 (a
+  negative name mover) pushing the other way. The sweep takes about 5 s.
 
 Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 
@@ -161,8 +201,14 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
   that it does. Kernel files are only ever read from the folder the operator names at start-up.
 - Text only (no vision tower), no draft head, one request at a time, context capped at 8192.
 - Special-token text typed inside a chat message is tokenised as control tokens.
-- Pythia runs on the CPU only (the GPU backend knows Inkling), and only its `matmul` kernel is a slot.
-- Attention patterns are not exposed yet, and there is no activation patching between two prompts.
+- Pythia and GPT-2 run on the CPU only (the GPU backend knows Inkling), and only their `matmul` kernel is a
+  slot.
+- Attention patterns, head ablation and patching are for Pythia and GPT-2; Inkling refuses them. There is no
+  per-head read-out yet (what one head writes to the stream, for direct logit attribution), no path
+  patching, and no sparse autoencoder features.
+- A patching sweep reads at most 256 tokens, and attention weights are kept for the first positions of a long
+  request only (256 MiB of them). Activations are read back as 16-bit floats, so a patch done by hand
+  through `patch` differs from the engine's own sweep in the third digit.
 - Python code cannot run inside a forward pass (no custom hooks): the client drives the engine's own
   interventions over HTTP.
 
@@ -170,6 +216,7 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 
     cargo build --release
     ./target/release/tensorlens serve                                      # pythia-70m, dashboard on http://127.0.0.1:8090
+    ./target/release/tensorlens serve --model gpt2                         # GPT-2 small, fetched on first use
     ./target/release/tensorlens serve --model /path/to/Inkling-2-Mini
     ./target/release/tensorlens serve --model /path/to/Inkling-2-Mini --model pythia-160m   # choose in the dashboard
     ./target/release/tensorlens generate --model /path/to/Inkling-2-Mini "The capital of France is" --lens 3

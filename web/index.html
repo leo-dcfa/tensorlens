@@ -106,6 +106,44 @@
     </div>
   </section>
 
+  <section class="panel" id="attention-panel" hidden>
+    <div class="row">
+      <strong><span class="tip" tabindex="0" data-tip="Attention is how information moves between tokens. For the cell pinned in the token flow, each row is one head of that layer and each column an earlier token: bright means the head read from that token.
+
+Click a head&#x27;s name to switch that head off, then Generate again to see what it was doing.">attention</span></strong>
+      <span id="attention-title" class="muted"></span>
+    </div>
+    <div class="canvas-wrap small"><canvas id="attention-canvas"></canvas></div>
+  </section>
+
+  <section class="panel" id="patch-panel" hidden>
+    <div class="row">
+      <strong><span class="tip" tabindex="0" data-tip="Activation patching finds where the model keeps what differs between two prompts.
+
+Give two prompts with the same number of tokens that differ in one thing, and the answer each should give. The engine runs the target prompt once per cell, with one activation swapped for the source prompt&#x27;s, and measures how far the answer moves towards the source&#x27;s. Bright cells carry the difference.
+
+The answer and the other answer must each be one token, usually with a leading space.">patching</span></strong>
+      <span class="muted">take one activation from the source prompt, put it in the target prompt, see if the answer follows</span>
+    </div>
+    <form id="patch-form" class="patch-form">
+      <label>source <input id="patch-source" type="text" spellcheck="false" value="The capital of France is"></label>
+      <label>target <input id="patch-target" type="text" spellcheck="false" value="The capital of Italy is"></label>
+      <label>answer <input id="patch-answer" type="text" spellcheck="false" value=" Paris" class="narrow"></label>
+      <label>minus <input id="patch-wrong" type="text" spellcheck="false" value=" Rome" class="narrow"></label>
+      <label>show
+        <select id="patch-site">
+          <option value="resid_pre">resid_pre (the stream entering a layer)</option>
+          <option value="attn_out">attn_out (what attention wrote)</option>
+          <option value="mlp_out">mlp_out (what the MLP wrote)</option>
+          <option value="head">heads (one head, every position)</option>
+        </select>
+      </label>
+      <button type="submit" class="primary">Patch</button>
+    </form>
+    <div id="patch-summary" class="muted patch-summary"></div>
+    <div id="patch-wrap" class="canvas-wrap small" hidden><canvas id="patch-canvas"></canvas></div>
+  </section>
+
   <div class="stack">
     <section class="panel">
       <div class="row">
@@ -210,5 +248,6 @@ Layer numbers match the row labels of the token flow. Sites: resid_pre is the st
 <div id="view-tip" class="tip-box" hidden></div>
 <script src="/app.js"></script>
 <script src="/views.js"></script>
+<script src="/circuits.js"></script>
 </body>
 </html>

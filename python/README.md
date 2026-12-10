@@ -40,6 +40,31 @@ lens.loop_passes(1)                                     # run the looped core on
 lens.clear()
 ```
 
+Circuits, on the models that offer them (Pythia and GPT-2; `lens.info["features"]` says):
+
+```python
+lens.generate("The capital of France is", max_tokens=1)
+lens.attention(visit=3)                   # [head, query, source]: who read from whom in layer 3
+lens.attention(visit=3, position=4)       # one token's row: [head, source]
+lens.logits(4, [" Paris", " Rome"])       # the model's logits for those tokens at position 4
+
+with lens.ablate_head(layer=3, head=1):   # or lens.scale_head(3, 1, 0.5)
+    lens.generate("The capital of France is", max_tokens=1)
+
+result = lens.patching("The capital of France is", "The capital of Italy is", " Paris", " Rome")
+result.restored("resid_pre")              # [layer, position]: 0 = no effect, 1 = the source's answer is back
+result.restored("head")                   # [layer, head], each head patched at every position
+result.top("head")                        # [(layer, head, restored), ...] strongest first
+
+values = lens.activation(visit=3, position=3)             # from the run just made
+with lens.patch(layer=3, position=3, values=values):      # the same patch, by hand
+    lens.generate("The capital of Italy is", max_tokens=1)
+```
+
+A patching sweep takes two prompts with the same number of tokens. It runs the target once per cell with one
+activation replaced by the source's, and measures the logit of the answer at the last position (minus the
+logit of the other token, when given).
+
 Sites are `resid_pre` (the residual stream entering a layer), `attn_out` and `mlp_out`. A looped model visits
 some layers several times: interventions name a *layer* (optionally `passes=[0, 2]`), traces and activations
 name a *visit*; `lens.visits` lists which layer each visit runs.
@@ -63,7 +88,8 @@ Things to know:
 - The engine runs one request at a time. Custom Python code cannot run in the middle of a forward pass: the
   interventions above are what the engine offers.
 
-Tests run against the engine's built-in mock:
+Tests run against the engine's built-in mock, and the circuit tests against `models/pythia-70m` when it is
+there:
 
     cargo build --release
     PYTHONPATH=python/src python -m unittest discover python/tests

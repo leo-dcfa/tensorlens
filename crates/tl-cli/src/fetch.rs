@@ -26,6 +26,9 @@ pub struct Known {
     repository: &'static str,
     revision: &'static str,
     licence: &'static str,
+    /// How many bytes of memory a stored weight byte takes once loaded: 2 for f16 weights (held as f32), 1
+    /// for f32 ones.
+    widening: u64,
     files: &'static [File],
 }
 
@@ -35,13 +38,14 @@ const TOKENIZER: File = File {
     bytes: 2_113_710,
 };
 
-/// EleutherAI's Pythia models (GPT-NeoX), as published.
-pub const KNOWN: [Known; 8] = [
+/// EleutherAI's Pythia models (GPT-NeoX) and OpenAI's GPT-2 small, as published.
+pub const KNOWN: [Known; 9] = [
     Known {
         name: "pythia-70m",
         repository: "EleutherAI/pythia-70m",
         revision: "a39f36b100fe8a5377810d56c3f4789b9c53ac42",
         licence: "Apache-2.0",
+        widening: 2,
         files: &[
             File {
                 name: "config.json",
@@ -61,6 +65,7 @@ pub const KNOWN: [Known; 8] = [
         repository: "EleutherAI/pythia-160m",
         revision: "50f5173d932e8e61f858120bcb800b97af589f46",
         licence: "Apache-2.0",
+        widening: 2,
         files: &[
             File {
                 name: "config.json",
@@ -80,6 +85,7 @@ pub const KNOWN: [Known; 8] = [
         repository: "EleutherAI/pythia-410m",
         revision: "9879c9b5f8bea9051dcb0e68dff21493d67e9d4f",
         licence: "Apache-2.0",
+        widening: 2,
         files: &[
             File {
                 name: "config.json",
@@ -99,6 +105,7 @@ pub const KNOWN: [Known; 8] = [
         repository: "EleutherAI/pythia-1b",
         revision: "f73d7dcc545c8bd326d8559c8ef84ffe92fea6b2",
         licence: "Apache-2.0",
+        widening: 2,
         files: &[
             File {
                 name: "config.json",
@@ -118,6 +125,7 @@ pub const KNOWN: [Known; 8] = [
         repository: "EleutherAI/pythia-1.4b",
         revision: "fedc38a16eea3bd36a96b906d78d11d2ce18ed79",
         licence: "Apache-2.0",
+        widening: 2,
         files: &[
             File {
                 name: "config.json",
@@ -137,6 +145,7 @@ pub const KNOWN: [Known; 8] = [
         repository: "EleutherAI/pythia-2.8b",
         revision: "2a259cdd96a4beb1cdf467512e3904197345f6a9",
         licence: "Apache-2.0",
+        widening: 2,
         files: &[
             File {
                 name: "config.json",
@@ -156,6 +165,7 @@ pub const KNOWN: [Known; 8] = [
         repository: "EleutherAI/pythia-6.9b",
         revision: "c0e3eee36dc47af0c49f361c74cfe459c09f7f23",
         licence: "Apache-2.0",
+        widening: 2,
         files: &[
             File {
                 name: "config.json",
@@ -185,6 +195,7 @@ pub const KNOWN: [Known; 8] = [
         repository: "EleutherAI/pythia-12b",
         revision: "bb1e3e710cdf6b524461d543cfb5ba773f0a81b6",
         licence: "Apache-2.0",
+        widening: 2,
         files: &[
             File {
                 name: "config.json",
@@ -211,6 +222,30 @@ pub const KNOWN: [Known; 8] = [
                 name: "model-00003-of-00003.safetensors",
                 sha256: "78e64bf62882c9fa1d853a30f47bdff919012a27e433a80ffd25606a1a784d51",
                 bytes: 4_105_922_122,
+            },
+        ],
+    },
+    Known {
+        name: "gpt2",
+        repository: "openai-community/gpt2",
+        revision: "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+        licence: "MIT",
+        widening: 1,
+        files: &[
+            File {
+                name: "config.json",
+                sha256: "0daed7749b4f02b8f76240d5444551d7b08712dab4d0adb8239c56ba823bb7b4",
+                bytes: 665,
+            },
+            File {
+                name: "tokenizer.json",
+                sha256: "8414cab924d8b9b33013f0d221c5862f365ee9be39c5c2bfae8a5a9e970478a6",
+                bytes: 1_355_256,
+            },
+            File {
+                name: "model.safetensors",
+                sha256: "248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707",
+                bytes: 548_105_171,
             },
         ],
     },
@@ -271,15 +306,16 @@ pub fn cached() -> Vec<(&'static str, PathBuf)> {
         .collect()
 }
 
-/// The size of a fetchable model's weights, when `name` is one.
-pub fn known_weight_bytes(name: &str) -> Option<u64> {
+/// The memory a fetchable model's weights take once loaded, when `name` is one.
+pub fn known_loaded_bytes(name: &str) -> Option<u64> {
     KNOWN.iter().find(|known| known.name == name).map(|known| {
         known
             .files
             .iter()
             .filter(|file| file.name.ends_with(".safetensors"))
             .map(|file| file.bytes)
-            .sum()
+            .sum::<u64>()
+            * known.widening
     })
 }
 

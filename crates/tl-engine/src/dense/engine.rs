@@ -1,4 +1,5 @@
-//! `PythiaEngine`: a GPT-NeoX model behind the [`tl_api::Engine`] trait, on the CPU reference backend.
+//! `DenseEngine`: a dense transformer (Pythia, GPT-2) behind the [`tl_api::Engine`] trait, on the CPU
+//! reference backend.
 
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -7,30 +8,106 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::Result as AnyResult;
 use parking_lot::Mutex;
 use tl_api::{
-    ActiveIntervention, ChatMessage, Engine, EngineError, GenerateRequest, GenerateSummary,
-    Intervention, KernelSlot, LensEvent, ModelInfo, PassFilter, Result, Site, SteerDirection,
-    TensorInfo, TensorStats, TokenInfo, VisitInfo, VisitStage,
+    ActiveIntervention, AttentionPattern, ChatMessage, Engine, EngineError, GenerateRequest,
+    GenerateSummary, Intervention, KernelSlot, LensEvent, ModelInfo, PassFilter, PatchRequest,
+    PatchResult, Result, Site, SteerDirection, TensorInfo, TensorStats, TokenInfo, VisitInfo,
+    VisitStage,
 };
 
+use crate::dense::changes::{self, LayerChange, Sizes};
+use crate::dense::model::{DenseModel, DenseState, Forward};
+use crate::dense::patch;
 use crate::engine::{EngineOptions, MAX_STORED_POSITIONS};
 use crate::inkling::browser::dense_stats;
-use crate::inkling::interventions::{self, VisitIntervention};
 use crate::inkling::lens::LensCandidate;
 use crate::inkling::model::ForwardOutput;
 use crate::ops::{self, MATMUL_IMPLEMENTATIONS};
-use crate::pythia::model::{PythiaModel, PythiaState};
 use crate::request::{self, internal, Driver, LastRequest, Shape};
 use crate::tokenizer::TokenizerFile;
+
+/// The most bytes of attention weights kept from one request (256 MiB). Weights grow with the square of
+/// the length, so a long request keeps the weights of its first positions only.
+pub const MAX_ATTENTION_BYTES: usize = 256 * 1024 * 1024;
+
+/// The most attention weights handed over in one read (a whole pattern of 1024 positions and 16 heads).
+pub const MAX_PATTERN_VALUES: usize = 16 * 1024 * 1024;
+
+/// What a request leaves readable besides its sites: its attention weights and its final states.
+struct Extras {
+    heads: usize,
+    width: usize,
+    /// Per layer, the weights of query positions `0..queries` as `f16` bit patterns: for each position in
+    /// turn, for each head, one weight per position it can see.
+    attention: Vec<Vec<u16>>,
+    /// Query positions whose weights were kept.
+    queries: usize,
+    /// The final normalised state of positions `0..positions`, `positions x width`.
+    hidden: Vec<f32>,
+    positions: usize,
+    /// Positions received so far.
+    received: usize,
+    /// How many positions may keep their final state.
+    cap: usize,
+    attention_bytes: usize,
+    attention_full: bool,
+}
+
+impl Extras {
+    fn new(layers: usize, heads: usize, width: usize, cap: usize) -> Self {
+        Self {
+            heads,
+            width,
+            attention: vec![Vec::new(); layers],
+            queries: 0,
+            hidden: Vec::new(),
+            positions: 0,
+            received: 0,
+            cap,
+            attention_bytes: 0,
+            attention_full: false,
+        }
+    }
+
+    /// Append what one forward of `rows` new positions reported.
+    fn push(&mut self, forward: &Forward, rows: usize) {
+        let keep = rows.min(self.cap.saturating_sub(self.positions));
+        self.hidden
+            .extend_from_slice(&forward.output.hidden[..keep * self.width]);
+        self.positions += keep;
+        let layers = self.attention.len();
+        let mut start = 0usize;
+        for row in 0..rows {
+            let len = self.heads * (self.received + row + 1);
+            let bytes = layers * len * std::mem::size_of::<u16>();
+            if self.attention_full || self.attention_bytes + bytes > MAX_ATTENTION_BYTES {
+                self.attention_full = true;
+                break;
+            }
+            for (kept, record) in self.attention.iter_mut().zip(&forward.attention) {
+                kept.extend(
+                    record.weights[start..start + len]
+                        .iter()
+                        .map(|weight| half::f16::from_f32(*weight).to_bits()),
+                );
+            }
+            self.attention_bytes += bytes;
+            self.queries += 1;
+            start += len;
+        }
+        self.received += rows;
+    }
+}
 
 #[derive(Default)]
 struct EngineState {
     interventions: Vec<ActiveIntervention>,
     last: Option<LastRequest>,
+    extras: Option<Extras>,
 }
 
-/// A Pythia (GPT-NeoX) model that can be watched and changed.
-pub struct PythiaEngine {
-    model: PythiaModel,
+/// A dense transformer (Pythia, GPT-2) that can be watched and changed.
+pub struct DenseEngine {
+    model: DenseModel,
     tokenizer: TokenizerFile,
     name: String,
     stop_ids: Vec<u32>,
@@ -39,15 +116,15 @@ pub struct PythiaEngine {
     next_id: AtomicU64,
 }
 
-impl std::fmt::Debug for PythiaEngine {
+impl std::fmt::Debug for DenseEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PythiaEngine")
+        f.debug_struct("DenseEngine")
             .field("name", &self.name)
             .finish_non_exhaustive()
     }
 }
 
-impl PythiaEngine {
+impl DenseEngine {
     /// Load the engine from a checkpoint directory (`config.json`, `model.safetensors`, `tokenizer.json`).
     pub fn load(directory: impl AsRef<Path>, options: EngineOptions) -> AnyResult<Self> {
         let directory = directory.as_ref();
@@ -67,14 +144,14 @@ impl PythiaEngine {
             Some(cap) => cap as usize,
             None => MAX_STORED_POSITIONS as usize,
         };
-        let model = PythiaModel::load(directory)?;
+        let model = DenseModel::load(directory)?;
         let tokenizer = TokenizerFile::load(directory)?;
         let name = directory
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "pythia".to_string());
+            .unwrap_or_else(|| model.spec.architecture.to_string());
         Ok(Self {
-            stop_ids: vec![model.config.eos_token_id],
+            stop_ids: vec![model.spec.eos],
             model,
             tokenizer,
             name,
@@ -85,7 +162,7 @@ impl PythiaEngine {
     }
 
     /// The model behind the engine, for tests and tools.
-    pub fn model(&self) -> &PythiaModel {
+    pub fn model(&self) -> &DenseModel {
         &self.model
     }
 
@@ -95,7 +172,7 @@ impl PythiaEngine {
 
     /// One visit per layer, in order.
     fn visits(&self) -> Vec<VisitInfo> {
-        (0..self.model.config.num_hidden_layers as u16)
+        (0..self.model.spec.layers as u16)
             .map(|layer| VisitInfo {
                 visit: layer,
                 layer,
@@ -108,7 +185,7 @@ impl PythiaEngine {
 
     /// Reject interventions this model could never apply.
     fn validate(&self, intervention: &Intervention) -> Result<()> {
-        let config = &self.model.config;
+        let spec = &self.model.spec;
         let invalid = |message: String| Err(EngineError::Invalid(message));
         let (layer, passes) = match intervention {
             Intervention::AblateExpert { .. } => {
@@ -123,12 +200,14 @@ impl PythiaEngine {
             }
             Intervention::ScaleDim { layer, passes, .. }
             | Intervention::ScaleSublayer { layer, passes, .. }
-            | Intervention::Steer { layer, passes, .. } => (*layer, passes),
+            | Intervention::Steer { layer, passes, .. }
+            | Intervention::ScaleHead { layer, passes, .. }
+            | Intervention::Patch { layer, passes, .. } => (*layer, passes),
         };
-        if layer as usize >= config.num_hidden_layers {
+        if layer as usize >= spec.layers {
             return invalid(format!(
                 "layer {layer} is out of range, the model has {} layers",
-                config.num_hidden_layers
+                spec.layers
             ));
         }
         // Every layer runs once, as pass 0.
@@ -156,10 +235,10 @@ impl PythiaEngine {
         match intervention {
             Intervention::ScaleDim { dim, factor, .. } => {
                 finite(*factor, "a scale factor")?;
-                if *dim as usize >= config.hidden_size {
+                if *dim as usize >= spec.hidden {
                     return invalid(format!(
                         "dim {dim} is out of range, the residual stream is {} wide",
-                        config.hidden_size
+                        spec.hidden
                     ));
                 }
             }
@@ -177,19 +256,19 @@ impl PythiaEngine {
                 finite(*scale, "a steering scale")?;
                 match direction {
                     SteerDirection::Token(id) => {
-                        if *id as usize >= config.vocab_size {
+                        if *id as usize >= spec.vocabulary {
                             return invalid(format!(
                                 "token {id} is out of range, the vocabulary has {} entries",
-                                config.vocab_size
+                                spec.vocabulary
                             ));
                         }
                     }
                     SteerDirection::Vector(vector) => {
-                        if vector.len() != config.hidden_size {
+                        if vector.len() != spec.hidden {
                             return invalid(format!(
                                 "a steering vector has {} entries, the residual stream is {} wide",
                                 vector.len(),
-                                config.hidden_size
+                                spec.hidden
                             ));
                         }
                         if vector.iter().any(|value| !value.is_finite()) {
@@ -200,24 +279,75 @@ impl PythiaEngine {
                     }
                 }
             }
+            Intervention::ScaleHead { head, factor, .. } => {
+                finite(*factor, "a scale factor")?;
+                if *head as usize >= spec.heads {
+                    return invalid(format!(
+                        "head {head} is out of range, a layer has {} heads",
+                        spec.heads
+                    ));
+                }
+            }
+            Intervention::Patch {
+                position, values, ..
+            } => {
+                if *position as usize >= spec.max_context {
+                    return invalid(format!(
+                        "position {position} is out of range, the model reads at most {} tokens",
+                        spec.max_context
+                    ));
+                }
+                if values.len() != spec.hidden {
+                    return invalid(format!(
+                        "a patch has {} entries, the residual stream is {} wide",
+                        values.len(),
+                        spec.hidden
+                    ));
+                }
+                if values.iter().any(|value| !value.is_finite()) {
+                    return invalid("a patch must hold finite numbers".to_string());
+                }
+            }
             Intervention::AblateExpert { .. } | Intervention::LoopPasses { .. } => {}
         }
         Ok(())
     }
+
+    /// The active interventions, compiled for one run.
+    fn compiled(&self) -> Result<Vec<Option<LayerChange>>> {
+        let active = self.state.lock().interventions.clone();
+        let spec = &self.model.spec;
+        changes::compile(
+            &active,
+            Sizes {
+                layers: spec.layers,
+                width: spec.hidden,
+                head_size: spec.head_size(),
+            },
+            &|id| self.model.unembedding_row(id),
+        )
+        .map_err(internal)
+    }
 }
 
 /// One request on the model: its cache and its compiled interventions.
-struct PythiaDriver<'a> {
-    engine: &'a PythiaEngine,
-    state: PythiaState,
-    interventions: Vec<Option<VisitIntervention>>,
+struct DenseDriver<'a> {
+    engine: &'a DenseEngine,
+    state: DenseState,
+    changes: Vec<Option<LayerChange>>,
+    extras: Option<Extras>,
 }
 
-impl Driver for PythiaDriver<'_> {
+impl Driver for DenseDriver<'_> {
     fn forward(&mut self, ids: &[u32]) -> AnyResult<ForwardOutput> {
-        self.engine
+        let forward = self
+            .engine
             .model
-            .forward(ids, &mut self.state, &self.interventions, true)
+            .forward_with(ids, &mut self.state, &self.changes, true)?;
+        if let Some(extras) = self.extras.as_mut() {
+            extras.push(&forward, ids.len());
+        }
+        Ok(forward.output)
     }
 
     fn lens(
@@ -230,27 +360,32 @@ impl Driver for PythiaDriver<'_> {
     }
 
     fn finished(&mut self, last: Option<LastRequest>) {
-        self.engine.state.lock().last = last;
+        let mut state = self.engine.state.lock();
+        state.last = last;
+        state.extras = self.extras.take();
     }
 }
 
-impl Engine for PythiaEngine {
+impl Engine for DenseEngine {
     fn info(&self) -> ModelInfo {
-        let config = &self.model.config;
+        let spec = &self.model.spec;
         ModelInfo {
             name: self.name.clone(),
-            architecture: "gpt_neox".to_string(),
+            architecture: spec.architecture.to_string(),
             backend: "cpu-reference".to_string(),
-            hidden_size: config.hidden_size as u32,
-            vocab_size: config.vocab_size as u32,
-            num_layers: config.num_hidden_layers as u16,
+            hidden_size: spec.hidden as u32,
+            vocab_size: spec.vocabulary as u32,
+            num_layers: spec.layers as u16,
             visits: self.visits(),
             num_experts: 0,
             experts_per_token: 0,
-            attention_heads: config.num_attention_heads as u16,
-            max_context: config.max_position_embeddings as u32,
+            attention_heads: spec.heads as u16,
+            max_context: spec.max_context as u32,
             settings: Vec::new(),
             chat: false,
+            features: ["attention", "heads", "patch", "logits"]
+                .map(str::to_string)
+                .to_vec(),
         }
     }
 
@@ -274,7 +409,7 @@ impl Engine for PythiaEngine {
             .map_err(|error| EngineError::Internal(format!("detokenizing: {error:#}")))
     }
 
-    /// Pythia is a base model with no chat format: the messages' texts are joined by blank lines and the
+    /// These are base models with no chat format: the messages' texts are joined by blank lines and the
     /// model simply continues them.
     fn render_chat(&self, messages: &[ChatMessage]) -> Result<String> {
         Ok(messages
@@ -293,19 +428,10 @@ impl Engine for PythiaEngine {
         request: &GenerateRequest,
         sink: &mut dyn FnMut(LensEvent) -> ControlFlow<()>,
     ) -> Result<GenerateSummary> {
-        request::check(request, self.model.config.max_position_embeddings)?;
-        let active = self.state.lock().interventions.clone();
+        let spec = &self.model.spec;
+        request::check(request, spec.max_context)?;
+        let compiled = self.compiled()?;
         let visits = self.visits();
-        let layers: Vec<usize> = (0..visits.len()).collect();
-        let passes = vec![0u8; visits.len()];
-        let compiled = interventions::compile(
-            &active,
-            self.model.hidden_size(),
-            &|id| self.model.unembedding_row(id),
-            &layers,
-            &passes,
-        )
-        .map_err(internal)?;
         let shape = Shape {
             tokenizer: &self.tokenizer,
             vocabulary: self.model.vocabulary(),
@@ -314,10 +440,16 @@ impl Engine for PythiaEngine {
             stop_ids: &self.stop_ids,
             stored_positions: self.stored_positions,
         };
-        let mut driver = PythiaDriver {
+        let mut driver = DenseDriver {
             engine: self,
             state: self.model.new_state(),
-            interventions: compiled,
+            changes: compiled,
+            extras: Some(Extras::new(
+                spec.layers,
+                spec.heads,
+                spec.hidden,
+                self.stored_positions,
+            )),
         };
         request::run(request, sink, &shape, &mut driver)
     }
@@ -349,6 +481,81 @@ impl Engine for PythiaEngine {
 
     fn read_activation(&self, visit: u16, site: Site, position: u32) -> Result<Vec<f32>> {
         request::read_activation(self.state.lock().last.as_ref(), visit, site, position)
+    }
+
+    fn read_attention(&self, visit: u16, position: Option<u32>) -> Result<AttentionPattern> {
+        let state = self.state.lock();
+        let invalid = |message: String| Err(EngineError::Invalid(message));
+        let Some(extras) = state.extras.as_ref() else {
+            return invalid("no request has run yet, so there is nothing to read".to_string());
+        };
+        let Some(stored) = extras.attention.get(visit as usize) else {
+            return invalid(format!(
+                "visit {visit} is out of range, the model has {} layers",
+                extras.attention.len()
+            ));
+        };
+        let (first, queries) = match position {
+            Some(position) if (position as usize) < extras.queries => (position as usize, 1),
+            Some(position) => {
+                return invalid(format!(
+                "position {position} is out of range, the last request kept the attention of {} \
+                     positions",
+                extras.queries
+            ))
+            }
+            None => (0, extras.queries),
+        };
+        let heads = extras.heads;
+        let sources = first + queries;
+        if heads * queries * sources > MAX_PATTERN_VALUES {
+            return invalid(format!(
+                "the whole pattern of {queries} positions is too large to hand over at once; ask for one \
+                 position at a time"
+            ));
+        }
+        let mut weights = vec![0.0f32; heads * queries * sources];
+        for query in first..first + queries {
+            // Positions before `query` took `heads * (p + 1)` values each.
+            let start = heads * query * (query + 1) / 2;
+            for head in 0..heads {
+                let row = &stored[start + head * (query + 1)..][..query + 1];
+                let out = &mut weights[(head * queries + (query - first)) * sources..][..query + 1];
+                for (value, bits) in out.iter_mut().zip(row) {
+                    *value = half::f16::from_bits(*bits).to_f32();
+                }
+            }
+        }
+        Ok(AttentionPattern {
+            visit,
+            heads: heads as u16,
+            first_query: first as u32,
+            queries: queries as u32,
+            sources: sources as u32,
+            weights,
+        })
+    }
+
+    fn read_logits(&self, position: u32, tokens: &[u32]) -> Result<Vec<f32>> {
+        let state = self.state.lock();
+        let invalid = |message: String| Err(EngineError::Invalid(message));
+        let Some(extras) = state.extras.as_ref() else {
+            return invalid("no request has run yet, so there is nothing to read".to_string());
+        };
+        if position as usize >= extras.positions {
+            return invalid(format!(
+                "position {position} is out of range, the last request kept {} positions",
+                extras.positions
+            ));
+        }
+        let hidden = &extras.hidden[position as usize * extras.width..][..extras.width];
+        self.model
+            .logits_of(hidden, tokens)
+            .map_err(|error| EngineError::Invalid(format!("{error:#}")))
+    }
+
+    fn patch(&self, request: &PatchRequest) -> Result<PatchResult> {
+        patch::sweep(&self.model, request, &self.compiled()?)
     }
 
     fn kernels(&self) -> Vec<KernelSlot> {

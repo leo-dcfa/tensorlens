@@ -118,8 +118,14 @@ pub fn compile(
 ) -> Result<Vec<Option<VisitIntervention>>> {
     let mut compiled: Vec<Option<VisitIntervention>> = vec![None; visits.len()];
     for entry in active {
-        // LoopPasses is read from the same list by the caller; it changes the schedule, not a site.
-        if matches!(entry.intervention, Intervention::LoopPasses { .. }) {
+        // LoopPasses is read from the same list by the caller; it changes the schedule, not a site. Head
+        // scaling and patching belong to the dense models; this model's engine refuses them when added.
+        if matches!(
+            entry.intervention,
+            Intervention::LoopPasses { .. }
+                | Intervention::ScaleHead { .. }
+                | Intervention::Patch { .. }
+        ) {
             continue;
         }
         for (visit, (&layer, &pass)) in visits.iter().zip(passes).enumerate() {
@@ -128,7 +134,9 @@ pub fn compile(
                 Intervention::ScaleDim { layer: l, .. } => *l as usize == layer,
                 Intervention::ScaleSublayer { layer: l, .. } => *l as usize == layer,
                 Intervention::Steer { layer: l, .. } => *l as usize == layer,
-                Intervention::LoopPasses { .. } => false,
+                Intervention::LoopPasses { .. }
+                | Intervention::ScaleHead { .. }
+                | Intervention::Patch { .. } => false,
             };
             if !target {
                 continue;
@@ -138,7 +146,9 @@ pub fn compile(
                 Intervention::ScaleDim { passes, .. } => passes,
                 Intervention::ScaleSublayer { passes, .. } => passes,
                 Intervention::Steer { passes, .. } => passes,
-                Intervention::LoopPasses { .. } => &PassFilter::All,
+                Intervention::LoopPasses { .. }
+                | Intervention::ScaleHead { .. }
+                | Intervention::Patch { .. } => &PassFilter::All,
             };
             if !pass_matches(passes_filter, pass) {
                 continue;
@@ -192,7 +202,9 @@ pub fn compile(
                     push(slot, *site, SiteOp::Add(scaled));
                     slot.touched |= *scale != 0.0;
                 }
-                Intervention::LoopPasses { .. } => {}
+                Intervention::LoopPasses { .. }
+                | Intervention::ScaleHead { .. }
+                | Intervention::Patch { .. } => {}
             }
         }
     }

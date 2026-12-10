@@ -31,7 +31,8 @@ impl Format {
             "F16" => Some(Format::F16),
             "BF16" => Some(Format::Bf16),
             "F8_E4M3" => Some(Format::F8E4M3),
-            "U8" | "I8" => Some(Format::U8),
+            // `BOOL` is one byte per element too: GPT-2 checkpoints carry their causal masks as buffers.
+            "U8" | "I8" | "BOOL" => Some(Format::U8),
             _ => None,
         }
     }

@@ -54,6 +54,9 @@ pub fn router(state: AppState) -> Router {
             delete(routes::remove_intervention),
         )
         .route("/lens/activation", get(routes::activation))
+        .route("/lens/attention", get(routes::attention))
+        .route("/lens/logits", post(routes::logits))
+        .route("/lens/patch", post(routes::patch))
         .route(
             "/lens/kernels",
             get(routes::kernels).post(routes::set_kernel),
@@ -65,6 +68,7 @@ pub fn router(state: AppState) -> Router {
         .route("/index.html", get(routes::index))
         .route("/app.js", get(routes::app_js))
         .route("/views.js", get(routes::views_js))
+        .route("/circuits.js", get(routes::circuits_js))
         .route("/style.css", get(routes::style_css))
         .route("/logo.svg", get(routes::logo_svg))
         .route("/favicon.ico", get(routes::favicon))
@@ -167,6 +171,7 @@ fn is_public(method: &Method, path: &str) -> bool {
             "/" | "/index.html"
                 | "/app.js"
                 | "/views.js"
+                | "/circuits.js"
                 | "/style.css"
                 | "/logo.svg"
                 | "/favicon.ico"

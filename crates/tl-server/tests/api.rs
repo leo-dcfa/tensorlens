@@ -132,6 +132,7 @@ async fn dashboard_assets_are_embedded() {
         ("/", "<!doctype html>"),
         ("/app.js", "TensorLens dashboard"),
         ("/views.js", "the stream view"),
+        ("/circuits.js", "the circuit tools"),
         ("/logo.svg", "<svg"),
         ("/favicon.ico", "<svg"),
         ("/style.css", ":root"),
@@ -517,6 +518,91 @@ async fn invalid_interventions_are_rejected() {
 // ---------------------------------------------------------------------------------------------
 // Activation, kernels, tensors, tokenizer
 // ---------------------------------------------------------------------------------------------
+
+/// Attention patterns, logits and patching belong to engines that say so in `features`. The mock does not:
+/// the routes are there, read their arguments, and pass the engine's refusal on.
+#[tokio::test]
+async fn circuit_routes_check_their_arguments_and_pass_on_the_engines_refusal() {
+    let app = router(state());
+    let (status, bytes) = send(&app, get("/lens/info")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&bytes)["features"], json!([]));
+
+    for (request, expected) in [
+        (get("/lens/attention"), StatusCode::BAD_REQUEST),
+        (get("/lens/attention?visit=x"), StatusCode::BAD_REQUEST),
+        (
+            get("/lens/attention?visit=0&position=-1"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (get("/lens/attention?visit=0"), StatusCode::NOT_IMPLEMENTED),
+        (
+            get("/lens/attention?visit=0&position=1"),
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
+            post("/lens/logits", &json!({ "position": 0 })),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post("/lens/logits", &json!({ "position": 0, "tokens": [1.5] })),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post("/lens/logits", &json!({ "position": 0, "tokens": [1, 2] })),
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
+            post("/lens/patch", &json!({ "source": "a", "target": "b" })),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post(
+                "/lens/patch",
+                &json!({ "source": 3, "target": "b", "answer": 1 }),
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post(
+                "/lens/patch",
+                &json!({ "source": [1, 2], "target": [1, 3], "answer": 1, "sites": ["nowhere"] }),
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post(
+                "/lens/patch",
+                &json!({ "source": [1, 2], "target": [1, 3], "answer": 1, "wrong": 2, "sites": ["head"] }),
+            ),
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
+            post(
+                "/lens/interventions",
+                &json!({ "kind": "scale_head", "layer": 0, "head": 0, "factor": 0.0 }),
+            ),
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
+            post(
+                "/lens/interventions",
+                &json!({ "kind": "patch", "layer": 0, "site": "resid_pre", "position": 0, "values": [0.0] }),
+            ),
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+    ] {
+        let what = format!("{} {}", request.method(), request.uri());
+        let (status, bytes) = send(&app, request).await;
+        assert_eq!(
+            status,
+            expected,
+            "{what}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert!(json(&bytes)["error"]["message"].is_string(), "{what}");
+    }
+}
 
 #[tokio::test]
 async fn activation_reads_the_last_request() {

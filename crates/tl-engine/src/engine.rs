@@ -284,6 +284,7 @@ impl Engine for InklingEngine {
             max_context: MAX_CONTEXT,
             settings: self.settings(),
             chat: true,
+            features: Vec::new(),
         }
     }
 
@@ -708,6 +709,16 @@ fn validate(intervention: &Intervention, config: &ModelConfig) -> Result<()> {
                     "loop passes must be 1..={passes}, got {requested}"
                 )));
             }
+        }
+        Intervention::ScaleHead { .. } => {
+            return Err(EngineError::Unsupported(
+                "scaling one attention head is not available for this model yet".to_string(),
+            ))
+        }
+        Intervention::Patch { .. } => {
+            return Err(EngineError::Unsupported(
+                "patching an activation is not available for this model yet".to_string(),
+            ))
         }
     }
     Ok(())

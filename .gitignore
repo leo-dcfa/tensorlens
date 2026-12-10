@@ -2,4 +2,6 @@
 /.toolchain
 /models
 *.safetensors
+# The tiny random GPT-2 the tests check the GPT-2 forward pass with.
+!/tests/fixtures/gpt2-tiny/model.safetensors
 .DS_Store

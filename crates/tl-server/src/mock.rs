@@ -207,6 +207,7 @@ fn build_info() -> ModelInfo {
             default: "high".to_string(),
         }],
         chat: true,
+        features: Vec::new(),
     }
 }
 
@@ -1059,6 +1060,11 @@ fn validate(intervention: &Intervention) -> Result<()> {
                     "loop passes must be 1..={CORE_PASSES}, got {passes}"
                 )));
             }
+        }
+        Intervention::ScaleHead { .. } | Intervention::Patch { .. } => {
+            return Err(EngineError::Unsupported(
+                "the mock engine has no heads to scale and no activations to patch".to_string(),
+            ))
         }
     }
     Ok(())

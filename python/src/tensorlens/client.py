@@ -10,9 +10,10 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Union
 
 import numpy as np
 
-from .run import Run
+from .run import Patching, Run
 
 SITES = ("resid_pre", "attn_out", "mlp_out")
+PATCH_SITES = SITES + ("head",)
 Passes = Optional[Sequence[int]]
 
 
@@ -237,6 +238,53 @@ class Client:
         chosen = range(len(self.visits)) if visits is None else visits
         return np.stack([self.activation(visit, position, site) for visit in chosen])
 
+    def attention(self, visit: int, position: Optional[int] = None) -> np.ndarray:
+        """The attention weights of one visit of the engine's most recent request.
+
+        ``[head, query, source]``: how much each query position read from each source position (a row sums
+        to 1, and a source after its query is 0). With ``position``, that query only: ``[head, source]``.
+        """
+        query = {"visit": visit} if position is None else {"visit": visit, "position": position}
+        reply = self._call("GET", "/lens/attention", query=query)
+        weights = np.asarray(reply["weights"], dtype=np.float32)
+        weights = weights.reshape(reply["heads"], reply["queries"], reply["sources"])
+        return weights if position is None else weights[:, 0, :]
+
+    def logits(self, position: int, tokens: Sequence[Union[str, int]]) -> np.ndarray:
+        """The logits of ``tokens`` (texts or ids) at one position of the engine's most recent request.
+
+        ``lens.logits(4, [" Paris", " Rome"])`` after a run is what the model said at position 4 about those
+        two tokens, whatever interventions were active.
+        """
+        reply = self._call("POST", "/lens/logits",
+                           {"position": position, "tokens": [_token(token) for token in tokens]})
+        return np.asarray(reply["logits"], dtype=np.float32)
+
+    def patching(self, source: Union[str, Sequence[int]], target: Union[str, Sequence[int]],
+                 answer: Union[str, int], wrong: Union[str, int, None] = None,
+                 sites: Optional[Sequence[str]] = None) -> Patching:
+        """Activation patching between two prompts with the same number of tokens.
+
+        The engine runs ``target`` once per cell with one activation replaced by the one ``source`` had in
+        the same place, and measures the logit of ``answer`` at the last position (minus the logit of
+        ``wrong``, when given). ``sites`` are any of ``resid_pre``, ``attn_out``, ``mlp_out`` (a layer by
+        position grid each) and ``head`` (layer by head, patched at every position); default all four.
+
+            result = lens.patching("The capital of France is", "The capital of Italy is", " Paris", " Rome")
+            result.restored("resid_pre")      # [layer, position], 0 = no effect, 1 = the source's answer
+        """
+        body: Dict[str, Any] = {"source": _tokens(source), "target": _tokens(target),
+                                "answer": _token(answer)}
+        if wrong is not None:
+            body["wrong"] = _token(wrong)
+        if sites is not None:
+            for site in sites:
+                if site not in PATCH_SITES:
+                    raise TensorlensError(
+                        f"unknown patch site {site!r}, expected one of {', '.join(PATCH_SITES)}")
+            body["sites"] = list(sites)
+        return Patching(self._call("POST", "/lens/patch", body))
+
     # ------------------------------------------------------------------------------------------
     # Interventions
     # ------------------------------------------------------------------------------------------
@@ -281,6 +329,31 @@ class Client:
         return self._add({"kind": "steer", "layer": layer, "site": site, "direction": direction,
                           "scale": scale}, passes)
 
+    def scale_head(self, layer: int, head: int, factor: float, passes: Passes = None) -> Handle:
+        """Multiply what one attention head writes by ``factor``, at every position."""
+        return self._add({"kind": "scale_head", "layer": layer, "head": head, "factor": factor}, passes)
+
+    def ablate_head(self, layer: int, head: int, passes: Passes = None) -> Handle:
+        """Switch one attention head off."""
+        return self.scale_head(layer, head, 0.0, passes)
+
+    def patch(self, layer: int, position: int, values: Union[np.ndarray, Sequence[float]],
+              site: str = "resid_pre", passes: Passes = None) -> Handle:
+        """Replace a site's activation at one token position by ``values`` (length ``hidden_size``).
+
+        With an activation read from another run this is activation patching by hand:
+
+            lens.generate(clean, max_tokens=1)
+            values = lens.activation(visit=6, position=3)
+            with lens.patch(layer=6, position=3, values=values):
+                lens.generate(corrupted, max_tokens=1)
+
+        ``lens.patching`` runs a whole grid of these inside the engine.
+        """
+        _check_site(site)
+        return self._add({"kind": "patch", "layer": layer, "site": site, "position": position,
+                          "values": np.asarray(values, dtype=np.float32).ravel().tolist()}, passes)
+
     def loop_passes(self, passes: int) -> Handle:
         """Run the looped core this many times instead of the model's own count."""
         return self._add({"kind": "loop_passes", "passes": passes})
@@ -318,3 +391,13 @@ class Client:
 def _check_site(site: str) -> None:
     if site not in SITES:
         raise TensorlensError(f"unknown site {site!r}, expected one of {', '.join(SITES)}")
+
+
+def _token(token: Union[str, int]) -> Union[str, int]:
+    """A token as the server takes it: its text, or its id as a plain int."""
+    return token if isinstance(token, str) else int(token)
+
+
+def _tokens(prompt: Union[str, Sequence[int]]) -> Union[str, List[int]]:
+    """A prompt as the server takes it: text, or a list of token ids."""
+    return prompt if isinstance(prompt, str) else [int(token) for token in prompt]

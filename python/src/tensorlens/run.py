@@ -145,3 +145,47 @@ class Run:
             return int(self.token_ids[index + 1])
         following = self._events[index]["next"]
         return following[0]["token"]["id"] if following else None
+
+
+class Patching:
+    """The result of an activation patching sweep between two prompts (``Client.patching``).
+
+    ``grids[site]`` is the metric after patching each cell: ``[layer, position]`` for ``resid_pre``,
+    ``attn_out`` and ``mlp_out``, and ``[layer, head]`` for ``head``. The metric is the logit of ``answer`` at
+    the last position, minus the logit of ``wrong`` when one was given.
+    """
+
+    def __init__(self, body: Dict[str, Any]):
+        #: The tokens of the two prompts, position by position.
+        self.source_tokens: List[str] = [token["text"] for token in body["source_tokens"]]
+        self.target_tokens: List[str] = [token["text"] for token in body["target_tokens"]]
+        self.answer: str = body["answer"]["text"]
+        self.wrong: Optional[str] = body["wrong"]["text"] if body.get("wrong") else None
+        #: The metric of the two unpatched runs.
+        self.source_metric: float = body["source_metric"]
+        self.target_metric: float = body["target_metric"]
+        self.grids: Dict[str, np.ndarray] = {
+            grid["site"]: np.asarray(grid["values"], dtype=np.float32).reshape(grid["rows"], grid["columns"])
+            for grid in body["grids"]
+        }
+
+    def restored(self, site: str) -> np.ndarray:
+        """How far each patch moved the target run towards the source run: 0 is the unpatched target, 1
+        the source."""
+        span = self.source_metric - self.target_metric
+        if span == 0:
+            raise ValueError("the two prompts have the same metric, so there is nothing to restore")
+        return (self.grids[site] - self.target_metric) / span
+
+    def top(self, site: str, count: int = 5) -> List[Tuple[int, int, float]]:
+        """The cells that restore the most: ``(layer, position or head, restored)``, strongest first."""
+        restored = self.restored(site)
+        order = np.argsort(-np.abs(restored), axis=None)[:count]
+        return [(int(index // restored.shape[1]), int(index % restored.shape[1]),
+                 float(restored.flat[index])) for index in order]
+
+    def __repr__(self) -> str:
+        return (
+            f"Patching({len(self.source_tokens)} tokens, metric {self.target_metric:.2f} -> "
+            f"{self.source_metric:.2f}, sites: {', '.join(self.grids)})"
+        )
