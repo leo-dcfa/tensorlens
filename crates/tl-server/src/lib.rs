@@ -46,6 +46,7 @@ pub fn router(state: AppState) -> Router {
             "/lens/models",
             get(routes::list_models).post(routes::select_model),
         )
+        .route("/lens/queue", get(routes::queue))
         .route("/lens/ws", get(routes::ws))
         .route(
             "/lens/interventions",

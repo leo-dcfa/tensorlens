@@ -787,6 +787,24 @@ strong.busy::before {
   border-radius: 3px;
 }
 
+.spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border: 2px solid #2b3445;
+  border-top-color: #4fd1c5;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 #steer-box {
   margin-top: 14px;
 }

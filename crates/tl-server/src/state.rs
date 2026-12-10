@@ -64,6 +64,8 @@ pub struct AppState {
     ws_send_timeout: Duration,
     stream_buffer: usize,
     probes: Arc<std::sync::Mutex<Option<ProbeSet>>>,
+    /// Jobs that asked for the queue and have not got it yet.
+    waiting: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// The probes fitted by the last labelled capture: one per layer, for the model they were fitted on.
@@ -97,6 +99,7 @@ impl AppState {
             ws_send_timeout: DEFAULT_WS_SEND_TIMEOUT,
             stream_buffer: DEFAULT_STREAM_BUFFER,
             probes: Arc::new(std::sync::Mutex::new(None)),
+            waiting: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -175,6 +178,24 @@ impl AppState {
     }
 
     pub async fn queue(&self) -> OwnedMutexGuard<()> {
+        use std::sync::atomic::Ordering;
+        /// Counts a job as waiting until it gets its turn or gives up.
+        struct Waiting(Arc<std::sync::atomic::AtomicUsize>);
+        impl Drop for Waiting {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Waiting(self.waiting.clone());
         self.gate.clone().lock_owned().await
+    }
+
+    /// Whether a job holds the engine now, and how many wait for it.
+    pub fn load(&self) -> (bool, usize) {
+        (
+            self.gate.try_lock().is_err(),
+            self.waiting.load(std::sync::atomic::Ordering::SeqCst),
+        )
     }
 }

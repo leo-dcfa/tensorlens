@@ -35,6 +35,12 @@ pub(crate) async fn healthz() -> Json<Value> {
 }
 
 /// Every unknown path answers with the same JSON error shape as everything else.
+/// Whether the engine is busy and how many jobs wait for it: it runs one at a time.
+pub(crate) async fn queue(State(state): State<AppState>) -> Json<Value> {
+    let (running, waiting) = state.load();
+    Json(json!({ "running": running, "waiting": waiting }))
+}
+
 pub(crate) async fn not_found() -> (StatusCode, Json<Value>) {
     (
         StatusCode::NOT_FOUND,

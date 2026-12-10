@@ -105,6 +105,30 @@ async fn healthz_is_ok_and_needs_no_key() {
 }
 
 #[tokio::test]
+async fn the_queue_reports_who_holds_the_engine_and_who_waits() {
+    let state = AppState::new(Arc::new(MockEngine::new()), ServerConfig::new());
+    let app = router(state.clone());
+    let read = |app: axum::Router| async move { json(&send(&app, get("/lens/queue")).await.1) };
+    assert_eq!(
+        read(app.clone()).await,
+        json!({ "running": false, "waiting": 0 })
+    );
+    let turn = state.queue().await;
+    let second = tokio::spawn({
+        let state = state.clone();
+        async move { drop(state.queue().await) }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        read(app.clone()).await,
+        json!({ "running": true, "waiting": 1 })
+    );
+    drop(turn);
+    second.await.unwrap();
+    assert_eq!(read(app).await, json!({ "running": false, "waiting": 0 }));
+}
+
+#[tokio::test]
 async fn models_lists_the_engine_name() {
     let state = state();
     let expected = state.info().name.clone();

@@ -85,6 +85,8 @@
     /// head, traced}}, edges: [{from: 'L.H', to: 'L.H' or 'out', effect}]}.
     path: null,
     pathToken: 0,
+    /// Ends the wait shown under the circuit's summary, while a trace runs.
+    pathDone: null,
     geomG: { left: 64, top: 26, cellW: 46, cellH: 22, out: 70 },
     /// The last prompt set: {layers, points, explained, site, entries: [{label, text}], labels}.
     capture: null,
@@ -126,6 +128,45 @@
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
     return ctx;
+  }
+
+  /// Show that `target` is waiting for the engine: a spinner, what is running, the seconds so far and,
+  /// since the engine runs one job at a time, how many jobs are queued. `button` is disabled meanwhile,
+  /// so a second click does not queue the same job again. Call the answer when the wait is over.
+  function busy(target, label, button) {
+    const started = Date.now();
+    let queued = 0;
+    let over = false;
+    const spinner = document.createElement('span');
+    spinner.className = 'spinner';
+    const text = document.createElement('span');
+    const show = function () {
+      text.textContent = label + ' · ' + Math.round((Date.now() - started) / 1000) + ' s' +
+        (queued > 0 ? ' · the engine runs one job at a time and ' + queued +
+          (queued === 1 ? ' is' : ' are') + ' waiting' : '');
+    };
+    const stop = function () {
+      if (over) return;
+      over = true;
+      clearInterval(tick);
+      clearInterval(poll);
+      if (button) button.disabled = false;
+    };
+    target.textContent = '';
+    target.append(spinner, text);
+    show();
+    if (button) button.disabled = true;
+    const tick = setInterval(show, 500);
+    const ask = function () {
+      app.apiJson('/lens/queue').then(function (reply) { queued = reply.waiting; }, function () {});
+    };
+    const poll = setInterval(ask, 2000);
+    ask();
+    return stop;
+  }
+
+  function submitOf(form) {
+    return form.querySelector('button[type="submit"]');
   }
 
   function showTip(event, text) {
@@ -605,8 +646,6 @@
     if (agreement !== null) {
       text += ' On this site the estimate follows the exact sweep with a correlation of ' +
         agreement.toFixed(2) + '.';
-    } else if (C.patchEstimate && !C.patchExact) {
-      text += ' The exact sweep is still running.';
     }
     el.patchSummary.textContent = text;
   }
@@ -629,15 +668,18 @@
       const request = Object.assign({ method: method }, body);
       return app.apiJson('/lens/patch', { method: 'POST', body: JSON.stringify(request) });
     };
+    let done = function () {};
     const failed = function (error) {
+      done();
       if (token !== C.patchToken) return;
       C.patch = C.patchExact = C.patchEstimate = null;
       el.patchSummary.textContent = String(error.message || error);
       drawPatch();
     };
     C.patch = C.patchExact = C.patchEstimate = null;
-    el.patchSummary.textContent = 'patching…';
     drawPatch();
+    const button = submitOf(el.patchForm);
+    done = busy(el.patchSummary, has('patch_estimate') ? 'estimating' : 'patching, one run per cell', button);
     // The estimate takes a moment and the sweep much longer, so show the estimate while waiting.
     const first = has('patch_estimate')
       ? ask('estimate').then(function (reply) {
@@ -645,10 +687,16 @@
           C.patch = C.patchEstimate = reply;
           el.patchMethod.value = 'estimate';
           showPatch();
+          // The estimate stays on screen; the wait for the exact sweep shows under it.
+          done();
+          const note = document.createElement('div');
+          el.patchSummary.append(note);
+          done = busy(note, 'the exact sweep is running, one run per cell', button);
         })
       : Promise.resolve();
     first.then(function () { return ask('exact'); }).then(
       function (reply) {
+        done();
         if (token !== C.patchToken) return;
         C.patch = C.patchExact = reply;
         el.patchMethod.value = 'exact';
@@ -752,7 +800,7 @@
       el.captureSummary.textContent = 'Write at least one prompt.';
       return;
     }
-    el.captureSummary.textContent = 'running ' + entries.length + ' prompts…';
+    const done = busy(el.captureSummary, 'running ' + entries.length + ' prompts', submitOf(el.captureForm));
     const body = {
       prompts: entries.map(function (entry) { return entry.text; }),
       site: el.captureSite.value,
@@ -766,6 +814,7 @@
     }
     app.apiJson('/lens/capture', { method: 'POST', body: JSON.stringify(body) }).then(
       function (reply) {
+        done();
         const labels = [];
         entries.forEach(function (entry) { if (labels.indexOf(entry.label) < 0) labels.push(entry.label); });
         C.capture = {
@@ -798,6 +847,7 @@
         describeSteer();
       },
       function (error) {
+        done();
         C.capture = null;
         el.captureSummary.textContent = String(error.message || error);
         drawCapture();
@@ -953,8 +1003,8 @@
     const layer = steerLayer();
     const known = C.steerPlainFor === prompt;
     describeSteer();
-    el.steerSteered.textContent = 'writing…';
-    if (!known) el.steerPlain.textContent = 'writing…';
+    const done = busy(el.steerSteered, 'writing', submitOf(el.steerForm));
+    if (!known) el.steerPlain.textContent = '';
     app.apiJson('/lens/steer/compare', {
       method: 'POST',
       body: JSON.stringify({
@@ -966,6 +1016,7 @@
       }),
     }).then(
       function (reply) {
+        done();
         if (token !== C.steerToken) return;
         if (reply.plain !== null) {
           showContinuation(el.steerPlain, prompt, reply.plain);
@@ -974,6 +1025,7 @@
         showContinuation(el.steerSteered, prompt, reply.steered);
       },
       function (error) {
+        done();
         if (token !== C.steerToken) return;
         el.steerSteered.textContent = String(error.message || error);
       }
@@ -1038,6 +1090,9 @@
   // -------------------------------------------------------------------------------------------
   // The circuit: path patching, drawn as a graph
   // -------------------------------------------------------------------------------------------
+
+  /// The smallest share of the gap a path must close to be drawn.
+  const PATH_FLOOR = 0.003;
 
   function pathKey(layer, head) {
     return layer + '.' + head;
@@ -1110,6 +1165,15 @@
       ctx.beginPath();
       ctx.arc(place.x, place.y, 6, 0, Math.PI * 2);
       ctx.fill();
+      if (node.tracing) {
+        // The head being traced wears a ring.
+        ctx.strokeStyle = '#f5c542';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(place.x, place.y, 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
       ctx.fillStyle = '#e2e8f0';
       ctx.textAlign = 'left';
       ctx.fillText(key, place.x + 8, place.y - 8);
@@ -1137,9 +1201,21 @@
       return { index: index, effect: gap === 0 ? 0 : (value - reply.target_metric) / gap };
     }).sort(function (a, b) { return Math.abs(b.effect) - Math.abs(a.effect); });
     const fresh = [];
+    const name = function (entry) {
+      return pathKey(Math.floor(entry.index / reply.heads), entry.index % reply.heads);
+    };
+    // What this trace found, in words: a trace that draws nothing must still say so.
+    const drawn = ranked.slice(0, width).filter(function (entry) { return Math.abs(entry.effect) >= PATH_FLOOR; });
+    const into = to === 'out' ? 'the output' : 'head ' + to;
+    graph.found = drawn.length
+      ? 'into ' + into + ': ' + drawn.map(function (entry) {
+          return name(entry) + ' (' + percent(entry.effect) + ')';
+        }).join(', ')
+      : 'no head feeds ' + into + ' by ' + percent(PATH_FLOOR) + ' of the gap or more; the strongest is ' +
+        name(ranked[0]) + ' at ' + percent(ranked[0].effect);
     ranked.slice(0, width).forEach(function (entry) {
-      // A path that closes under 1% of the gap is not worth a line.
-      if (Math.abs(entry.effect) < 0.01) return;
+      // A path that closes next to nothing of the gap is not worth a line.
+      if (Math.abs(entry.effect) < PATH_FLOOR) return;
       const layer = Math.floor(entry.index / reply.heads);
       const head = entry.index % reply.heads;
       const key = pathKey(layer, head);
@@ -1156,22 +1232,44 @@
 
   async function traceInto(key, width) {
     const node = C.path.nodes[key];
-    if (node.traced || node.layer === 0) {
+    if (node.traced) return [];
+    if (node.layer === 0) {
       node.traced = true;
+      C.path.found = 'head ' + key + ' is in the first layer: no head comes before it';
       return [];
     }
-    const reply = await askPath({ layer: node.layer, head: node.head });
-    node.traced = true;
-    return addSenders(reply, key, width);
+    node.tracing = true;
+    drawPath();
+    try {
+      const reply = await askPath({ layer: node.layer, head: node.head });
+      node.traced = true;
+      return addSenders(reply, key, width);
+    } finally {
+      node.tracing = false;
+    }
   }
 
-  function describePath(busy) {
+  /// Say what the graph shows. `tracing` names what is being traced now; `found` what the last trace
+  /// found.
+  function describePath(tracing, found) {
     const graph = C.path;
+    if (C.pathDone) C.pathDone();
+    C.pathDone = null;
     const name = 'logit(“' + app.displayToken(graph.answer) + '”)' +
       (graph.wrong ? ' − logit(“' + app.displayToken(graph.wrong) + '”)' : '');
-    el.pathSummary.textContent = (busy ? 'tracing… ' : '') + name + ' · ' + Object.keys(graph.nodes).length +
+    el.pathSummary.textContent = name + ' · ' + Object.keys(graph.nodes).length +
       ' heads, ' + graph.edges.length + ' paths · a line is how much of the gap between the prompts the ' +
       'path closes · click a head to trace what feeds it';
+    if (found || tracing) {
+      const note = document.createElement('div');
+      note.textContent = found || '';
+      el.pathSummary.append(note);
+      if (tracing) C.pathDone = busy(note, tracing, submitOf(el.pathForm));
+    }
+  }
+
+  function percent(effect) {
+    return (effect * 100).toFixed(Math.abs(effect) < 0.1 ? 1 : 0) + '%';
   }
 
   el.pathForm.addEventListener('submit', async function (event) {
@@ -1185,8 +1283,9 @@
       answer: el.patchAnswer.value,
     };
     if (el.patchWrong.value) body.wrong = el.patchWrong.value;
+    if (C.pathDone) C.pathDone();
     C.path = { body: body, nodes: {}, edges: [], layers: 0, heads: 0 };
-    el.pathSummary.textContent = 'tracing…';
+    C.pathDone = busy(el.pathSummary, 'tracing the paths to the output', submitOf(el.pathForm));
     try {
       const direct = await askPath(null);
       if (token !== C.pathToken) return;
@@ -1195,20 +1294,21 @@
       });
       let frontier = addSenders(direct, 'out', width);
       drawPath();
-      describePath(true);
       for (let step = 1; step < depth; step += 1) {
         const next = [];
         for (const key of frontier) {
+          describePath('tracing what feeds head ' + key, null);
           const fresh = await traceInto(key, width);
           if (token !== C.pathToken) return;
           fresh.forEach(function (found) { next.push(found); });
           drawPath();
-          describePath(true);
         }
         frontier = next;
       }
-      describePath(false);
+      describePath(null, null);
     } catch (error) {
+      if (C.pathDone) C.pathDone();
+      C.pathDone = null;
       if (token !== C.pathToken) return;
       C.path = null;
       el.pathSummary.textContent = String(error.message || error);
@@ -1244,14 +1344,19 @@
     if (!key || C.path.nodes[key].traced) return;
     const token = C.pathToken;
     const width = Math.max(1, Math.min(8, Number(el.pathWidth.value) || 4));
-    describePath(true);
+    if (C.pathDone) return;
+    describePath('tracing what feeds head ' + key, null);
     traceInto(key, width).then(
       function () {
         if (token !== C.pathToken) return;
         drawPath();
-        describePath(false);
+        describePath(null, C.path.found);
       },
-      function (error) { app.setStatus(String(error.message || error)); }
+      function (error) {
+        if (token !== C.pathToken) return;
+        drawPath();
+        describePath(null, String(error.message || error));
+      }
     );
   });
 
@@ -1350,10 +1455,11 @@
       drawFeatures();
       return;
     }
-    el.featuresTitle.textContent = 'reading…';
+    const done = busy(el.featuresTitle, 'reading the features', null);
     try {
       const reply = await app.apiJson('/lens/features?dictionary=' + encodeURIComponent(dictionary.name) +
         '&position=' + pin.position + '&top=16');
+      done();
       if (token !== C.featuresToken) return;
       C.features = reply;
       el.featuresTitle.textContent = dictionary.site + ' of layer ' + dictionary.layer + ' at “' +
@@ -1362,6 +1468,7 @@
         ' of the activation' + (pin.position === 0 ? ' · the first token reads poorly' : '');
       drawFeatures();
     } catch (error) {
+      done();
       if (token !== C.featuresToken) return;
       C.features = null;
       el.featuresTitle.textContent = String(error.message || error);
