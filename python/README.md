@@ -65,6 +65,16 @@ A patching sweep takes two prompts with the same number of tokens. It runs the t
 activation replaced by the source's, and measures the logit of the answer at the last position (minus the
 logit of the other token, when given).
 
+Direct logit attribution splits a logit, or the difference between two, into what each part of the model
+pushed by what it wrote:
+
+```python
+result = lens.attribution("The capital of France is", " Paris", " Rome")
+result                # Attribution(logit(' Paris') - logit(' Rome') = 7.27: embed +0.01, attention +7.84, ...)
+result.top(3)         # [('15.7', 3.27), ('17.6', 1.56), ('15.3', 1.48)]: head 7 of layer 15, ...
+result.heads          # [layer, head]; result.attn and result.mlp are per layer
+```
+
 Sites are `resid_pre` (the residual stream entering a layer), `attn_out` and `mlp_out`. A looped model visits
 some layers several times: interventions name a *layer* (optionally `passes=[0, 2]`), traces and activations
 name a *visit*; `lens.visits` lists which layer each visit runs.

@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tl_api::{
-    Engine, EngineError, GenerateRequest, Intervention, LensEvent, LensOptions, PassFilter,
-    PatchRequest, PatchSite, Sampling, Site, SteerDirection, TokenPhase,
+    AttributeRequest, Engine, EngineError, GenerateRequest, Intervention, LensEvent, LensOptions,
+    PassFilter, PatchRequest, PatchSite, Sampling, Site, SteerDirection, TokenPhase,
 };
 use tl_engine::dense::changes::{self, Sizes};
 use tl_engine::{DenseEngine, DenseModel, EngineOptions, TokenizerFile};
@@ -912,4 +912,115 @@ fn a_patching_sweep_agrees_with_patching_by_hand() {
         target: vec![1; 300],
         ..request.clone()
     });
+}
+
+/// The parts of an attribution add up to the logit difference the model itself computes, and a layer's
+/// heads (with the projection's bias) add up to its attention.
+fn check_attribution(name: &str) {
+    let Some(folder) = model_dir(name) else {
+        return;
+    };
+    let engine = DenseEngine::load(&folder, EngineOptions::default()).unwrap();
+    let prompt = "The capital of France is";
+    let tokens = ids_of(&engine, prompt);
+    let paris = ids_of(&engine, " Paris")[0];
+    let rome = ids_of(&engine, " Rome")[0];
+    let last = tokens.len() as u32 - 1;
+    let request = AttributeRequest {
+        tokens: tokens.clone(),
+        position: None,
+        answer: paris,
+        wrong: Some(rome),
+    };
+    let result = engine.attribute(&request).unwrap();
+    run(&engine, prompt, 1);
+    let logits = engine.read_logits(last, &[paris, rome]).unwrap();
+    let (layers, heads) = (result.layers as usize, result.heads as usize);
+    assert_eq!(result.position, last);
+    assert_eq!((result.attn.len(), result.mlp.len()), (layers, layers));
+    assert_eq!(result.head.len(), layers * heads);
+    // A sum of dozens of terms of mixed sign, each up to a few hundred: allow for the rounding.
+    let size = result
+        .attn
+        .iter()
+        .chain(&result.mlp)
+        .fold(result.embed.abs(), |most, value| most.max(value.abs()));
+    let slack = 1e-4 * size.max(1.0) * layers as f32;
+    assert!(
+        (result.total - (logits[0] - logits[1])).abs() < slack,
+        "{name}: total {} but the model says {}",
+        result.total,
+        logits[0] - logits[1]
+    );
+    assert!(
+        result.other.abs() < slack,
+        "{name}: unexplained {}",
+        result.other
+    );
+    for layer in 0..layers {
+        let by_head: f32 = result.head[layer * heads..][..heads].iter().sum();
+        assert!(
+            (by_head + result.attn_bias[layer] - result.attn[layer]).abs() < slack,
+            "{name}: layer {layer} heads {by_head} + bias {} is not attention {}",
+            result.attn_bias[layer],
+            result.attn[layer]
+        );
+    }
+    // A single logit, at an earlier position.
+    let one = engine
+        .attribute(&AttributeRequest {
+            tokens: tokens.clone(),
+            position: Some(1),
+            answer: paris,
+            wrong: None,
+        })
+        .unwrap();
+    let alone = engine.read_logits(1, &[paris]).unwrap()[0];
+    assert!((one.total - alone).abs() < slack.max(1e-3 * alone.abs()));
+    // A head that is switched off pushes nothing.
+    let id = engine
+        .add_intervention(Intervention::ScaleHead {
+            layer: layers as u16 - 1,
+            head: 0,
+            factor: 0.0,
+            passes: PassFilter::All,
+        })
+        .unwrap();
+    let ablated = engine.attribute(&request).unwrap();
+    assert_eq!(ablated.head[(layers - 1) * heads], 0.0);
+    assert!(engine.remove_intervention(id));
+    // Bad requests are refused.
+    for bad in [
+        AttributeRequest {
+            tokens: Vec::new(),
+            ..request.clone()
+        },
+        AttributeRequest {
+            position: Some(last + 1),
+            ..request.clone()
+        },
+        AttributeRequest {
+            answer: u32::MAX,
+            ..request.clone()
+        },
+    ] {
+        assert!(matches!(
+            engine.attribute(&bad),
+            Err(EngineError::Invalid(_))
+        ));
+    }
+    eprintln!(
+        "{name}: logit diff {:.3} = embed {:.3} + attention {:.3} + MLPs {:.3} + constant {:.3}",
+        result.total,
+        result.embed,
+        result.attn.iter().sum::<f32>(),
+        result.mlp.iter().sum::<f32>(),
+        result.constant
+    );
+}
+
+#[test]
+fn an_attribution_adds_up_to_the_logit() {
+    check_attribution("pythia-70m");
+    check_attribution("gpt2");
 }

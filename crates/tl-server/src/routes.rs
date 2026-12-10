@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 use tl_api::{
-    ActiveIntervention, AttentionPattern, Engine, Intervention, KernelSlot, PatchRequest,
-    PatchSite, Site, TensorInfo, TensorStats, TokenInfo,
+    ActiveIntervention, AttentionPattern, AttributeRequest, Engine, Intervention, KernelSlot,
+    PatchRequest, PatchSite, Site, TensorInfo, TensorStats, TokenInfo,
 };
 use tokio_stream::wrappers::BroadcastStream;
 
@@ -396,6 +396,56 @@ pub(crate) async fn patch(State(state): State<AppState>, body: Bytes) -> ApiResu
         "target_metric": result.target_metric,
         "grids": result.grids,
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttributeBody {
+    /// The prompt: a text or token ids.
+    prompt: Value,
+    /// The position the logits are read at; the last one when absent.
+    #[serde(default)]
+    position: Option<u32>,
+    /// The token whose logit is split: its text or its id.
+    answer: Value,
+    /// A token whose logit is subtracted, if any.
+    #[serde(default)]
+    wrong: Option<Value>,
+}
+
+/// Direct logit attribution of one prompt. It takes its turn in the generation queue.
+pub(crate) async fn attribute(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let body: AttributeBody = serde_json::from_slice(&body)
+        .map_err(|error| ApiError::invalid(format!("invalid attribution request: {error}")))?;
+    let _turn = state.queue().await;
+    let engine = state.engine();
+    let tokens = tokens_of(engine.as_ref(), &body.prompt, "prompt")?;
+    let answer = token_of(engine.as_ref(), &body.answer, "answer")?;
+    let wrong = body
+        .wrong
+        .as_ref()
+        .filter(|value| !value.is_null())
+        .map(|value| token_of(engine.as_ref(), value, "wrong"))
+        .transpose()?;
+    let request = AttributeRequest {
+        tokens: tokens.iter().map(|token| token.id).collect(),
+        position: body.position,
+        answer: answer.id,
+        wrong: wrong.as_ref().map(|token| token.id),
+    };
+    let result = tokio::task::spawn_blocking(move || engine.attribute(&request))
+        .await
+        .map_err(|error| ApiError::internal(format!("the attribution failed: {error}")))??;
+    let mut reply = serde_json::to_value(&result).map_err(|error| {
+        ApiError::internal(format!("the attribution could not be written: {error}"))
+    })?;
+    reply["tokens"] = json!(tokens);
+    reply["answer"] = json!(answer);
+    reply["wrong"] = json!(wrong);
+    Ok(Json(reply))
 }
 
 // ---------------------------------------------------------------------------------------------

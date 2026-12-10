@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Union
 
 import numpy as np
 
-from .run import Patching, Run
+from .run import Attribution, Patching, Run
 
 SITES = ("resid_pre", "attn_out", "mlp_out")
 PATCH_SITES = SITES + ("head",)
@@ -284,6 +284,25 @@ class Client:
                         f"unknown patch site {site!r}, expected one of {', '.join(PATCH_SITES)}")
             body["sites"] = list(sites)
         return Patching(self._call("POST", "/lens/patch", body))
+
+    def attribution(self, prompt: Union[str, Sequence[int]], answer: Union[str, int],
+                    wrong: Union[str, int, None] = None, position: Optional[int] = None) -> Attribution:
+        """Direct logit attribution: split the logit of ``answer`` (minus ``wrong``, when given) at
+        ``position`` (default the last) into what the embedding, each layer's attention and MLP, and each
+        head pushed by what it wrote. Active interventions apply.
+
+            result = lens.attribution("The capital of France is", " Paris", " Rome")
+            result.top()        # [("mlp 23", 4.1), ("15.7", 3.2), ...]
+            result.heads        # [layer, head]
+
+        This is the direct effect only; ``patching`` measures the whole effect of a part.
+        """
+        body: Dict[str, Any] = {"prompt": _tokens(prompt), "answer": _token(answer)}
+        if wrong is not None:
+            body["wrong"] = _token(wrong)
+        if position is not None:
+            body["position"] = position
+        return Attribution(self._call("POST", "/lens/attribute", body))
 
     # ------------------------------------------------------------------------------------------
     # Interventions

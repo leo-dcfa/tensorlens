@@ -147,6 +147,13 @@ The circuit tools, on Pythia and GPT-2 (checked on pythia-70m and pythia-160m):
   every layer and position, and for every head. On pythia-70m, "The capital of France is" into "The capital of
   Italy is" takes 0.2 s for all four grids and shows the country at its own position until layer 2, then
   moving to the last position. A sweep agrees with the same patch done by hand through the interventions.
+- **Attribution.** Direct logit attribution splits an answer's logit (or the difference between two
+  answers) into what the embedding, every layer's attention and MLP, and every head pushed by what it wrote
+  (`POST /lens/attribute`, `lens.attribution(prompt, answer, wrong)`). The parts add up to the logit the
+  model computes. The dashboard shows it for the pinned token as a grid of layers by attention, MLP and
+  heads; a click on a head switches it off. On pythia-1.4b, " Paris" after "The capital of France is" comes
+  mostly from head 7 of layer 15 (+3.5 logits) and the last layer's MLP (+3.3). It is the direct effect only:
+  a part that matters because a later part reads it shows up under the later part.
 - **Logits.** The logits of any tokens at any position of the last request (`POST /lens/logits`,
   `lens.logits(position, [" Paris", " Rome"])`), which is what a logit difference is measured with.
 
@@ -224,9 +231,8 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 - Special-token text typed inside a chat message is tokenised as control tokens.
 - Pythia and GPT-2 run on the CPU only (the GPU backend knows Inkling), and only their `matmul` kernel is a
   slot.
-- Attention patterns, head ablation and patching are for Pythia and GPT-2; Inkling refuses them. There is no
-  per-head read-out yet (what one head writes to the stream, for direct logit attribution), no path
-  patching, and no sparse autoencoder features.
+- Attention patterns, head ablation and patching are for Pythia and GPT-2; Inkling refuses them. Attribution
+  is the direct effect only. There is no path patching and no sparse autoencoder features yet.
 - A patching sweep reads at most 256 tokens, and attention weights are kept for the first positions of a long
   request only (256 MiB of them). Activations are read back as 16-bit floats, so a patch done by hand
   through `patch` differs from the engine's own sweep in the third digit.
@@ -239,27 +245,24 @@ What interpretability researchers use that TensorLens does not have yet, in the 
 for Pythia and GPT-2 first. Visualisation is the point: each item ships with its view in the dashboard, not
 only as an API.
 
-1. **Direct logit attribution.** For one answer token, how much each layer, each head and each MLP pushed its
-   logit up or down. Needs the per-head read-out: what one head writes to the stream.
-   *View:* a bar per layer and a layers × heads grid, for the pinned token and a chosen answer.
-2. **Batch activation capture.** Run a list of prompts and get one activation per prompt (a site, a layer, a
+1. **Batch activation capture.** Run a list of prompts and get one activation per prompt (a site, a layer, a
    position) as one array. Probes, steering vectors and autoencoders are all built on it.
    *View:* a prompt-set panel: paste or load prompts with labels, see them run, and a 2D projection of their
    activations coloured by label, layer by layer.
-3. **Linear probes.** Fit a linear classifier on activations at each layer and report where a property becomes
+2. **Linear probes.** Fit a linear classifier on activations at each layer and report where a property becomes
    readable. Fitting in the Python client; the engine applies a saved probe live.
    *View:* accuracy by layer as a curve, and tokens coloured by the probe's score as text streams.
-4. **Contrast steering vectors.** The mean activation difference between two sets of prompts, added while
+3. **Contrast steering vectors.** The mean activation difference between two sets of prompts, added while
    generating. Steering toward a token or a given vector exists today; this builds the vector from data.
    *View:* a strength slider with the plain and steered continuations side by side.
-5. **Attribution patching.** A gradient approximation of the patching sweep: every head and position from two
+4. **Attribution patching.** A gradient approximation of the patching sweep: every head and position from two
    forward passes and one backward pass. Needs a backward pass, which the engine does not have.
    *View:* the patching grids, with the estimate and the exact sweep switchable to compare.
-6. **Sparse autoencoder features.** Load published autoencoders, show which features fire on each token, and
+5. **Sparse autoencoder features.** Load published autoencoders, show which features fire on each token, and
    ablate or steer by feature. The way below the layer level, since single neurons mix several things.
    *View:* the features firing on the pinned token, each with its top-activating examples and the tokens it
    promotes; click one to ablate or steer it.
-7. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
+6. **Path patching.** Patch one head's output only along its route into one later head, to show a connection
    between two heads and not only that each matters.
    *View:* a circuit graph: heads as nodes by layer, edges weighted by the measured effect.
 

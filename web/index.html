@@ -116,6 +116,26 @@ Click a head&#x27;s name to switch that head off, then Generate again to see wha
     <div class="canvas-wrap small"><canvas id="attention-canvas"></canvas></div>
   </section>
 
+  <section class="panel" id="attribution-panel" hidden>
+    <div class="row">
+      <strong><span class="tip" tabindex="0" data-tip="Direct logit attribution splits an answer&#x27;s score into what each part of the model pushed.
+
+For the token pinned in the token flow, every cell is how much one layer&#x27;s attention, one layer&#x27;s MLP or one head raised (teal) or lowered (orange) the answer&#x27;s logit by what it wrote. The numbers add up to the logit.
+
+Leave the answer empty for the model&#x27;s own top choice. Give a second token under minus to split the difference between two answers. Click a head to switch it off.
+
+This is the direct effect only: a part that matters because a later part reads it shows up under the later part. Patching measures the whole effect.">attribution</span></strong>
+      <span id="attribution-title" class="muted"></span>
+    </div>
+    <form id="attribution-form" class="patch-form">
+      <label>answer <input id="attribution-answer" type="text" spellcheck="false" placeholder="top choice" class="narrow"></label>
+      <label>minus <input id="attribution-wrong" type="text" spellcheck="false" placeholder="nothing" class="narrow"></label>
+      <button type="submit">Attribute</button>
+    </form>
+    <div id="attribution-summary" class="muted patch-summary"></div>
+    <div id="attribution-wrap" class="canvas-wrap small" hidden><canvas id="attribution-canvas"></canvas></div>
+  </section>
+
   <section class="panel" id="patch-panel" hidden>
     <div class="row">
       <strong><span class="tip" tabindex="0" data-tip="Activation patching finds where the model keeps what differs between two prompts.

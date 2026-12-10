@@ -12,7 +12,7 @@ The engine does the work; this package speaks its HTTP API and hands back numpy 
 """
 
 from .client import Client, Handle, TensorlensError, connect
-from .run import Patching, Run
+from .run import Attribution, Patching, Run
 
-__all__ = ["Client", "Handle", "Patching", "Run", "TensorlensError", "connect"]
+__all__ = ["Attribution", "Client", "Handle", "Patching", "Run", "TensorlensError", "connect"]
 __version__ = "0.0.1"

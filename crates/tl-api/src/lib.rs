@@ -443,6 +443,45 @@ pub struct PatchResult {
     pub grids: Vec<PatchGrid>,
 }
 
+/// A direct logit attribution: one prompt, one position, the logit of `answer` minus the logit of `wrong`
+/// when one is given. Interventions that are active apply to the run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttributeRequest {
+    pub tokens: Vec<u32>,
+    /// The position the logits are read at; the last one when absent.
+    #[serde(default)]
+    pub position: Option<u32>,
+    pub answer: u32,
+    #[serde(default)]
+    pub wrong: Option<u32>,
+}
+
+/// How much each part of the model pushed the metric, directly: what it wrote to the stream, read through
+/// the final norm (its scale held at this run's) and the output rows. `embed`, `constant`, every `attn`
+/// and `mlp`, and `other` add up to `total`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Attribution {
+    pub position: u32,
+    pub layers: u32,
+    pub heads: u32,
+    /// The metric as the model computes it.
+    pub total: f32,
+    /// The token (and position) embedding.
+    pub embed: f32,
+    /// The final norm's bias: the same whatever the prompt.
+    pub constant: f32,
+    /// What interventions added to the stream directly; 0 on an untouched model.
+    pub other: f32,
+    /// What each layer's attention wrote.
+    pub attn: Vec<f32>,
+    /// What each layer's MLP wrote.
+    pub mlp: Vec<f32>,
+    /// `[layer][head]`, row major: each head's share of its layer's `attn`.
+    pub head: Vec<f32>,
+    /// The share of each layer's `attn` that is the output projection's bias, not any head's.
+    pub attn_bias: Vec<f32>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error("invalid request: {0}")]
@@ -532,6 +571,14 @@ pub trait Engine: Send + Sync {
         let _ = request;
         Err(EngineError::Unsupported(
             "this engine cannot patch activations between prompts".to_string(),
+        ))
+    }
+
+    /// Split an answer's logit into what each layer and head pushed. It leaves the last request as it was.
+    fn attribute(&self, request: &AttributeRequest) -> Result<Attribution> {
+        let _ = request;
+        Err(EngineError::Unsupported(
+            "this engine cannot attribute a logit to its parts".to_string(),
         ))
     }
 

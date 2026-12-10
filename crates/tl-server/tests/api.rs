@@ -578,6 +578,21 @@ async fn circuit_routes_check_their_arguments_and_pass_on_the_engines_refusal() 
             StatusCode::NOT_IMPLEMENTED,
         ),
         (
+            post("/lens/attribute", &json!({ "prompt": "a" })),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post("/lens/attribute", &json!({ "prompt": 3, "answer": 1 })),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post(
+                "/lens/attribute",
+                &json!({ "prompt": [1, 2], "answer": 1, "wrong": 2, "position": 1 }),
+            ),
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
             post(
                 "/lens/interventions",
                 &json!({ "kind": "scale_head", "layer": 0, "head": 0, "factor": 0.0 }),

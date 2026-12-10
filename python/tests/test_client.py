@@ -238,6 +238,22 @@ class CircuitTest(unittest.TestCase):
         self.lens.generate("The capital of France is", max_tokens=1)
         np.testing.assert_array_equal(self.lens.logits(4, tokens), plain)
 
+    def test_an_attribution_adds_up_to_the_logit_difference(self):
+        prompt = "The capital of France is"
+        result = self.lens.attribution(prompt, " Paris", " Rome")
+        layers, heads = self.lens.info["num_layers"], self.lens.info["attention_heads"]
+        self.assertEqual(result.heads.shape, (layers, heads))
+        self.assertEqual((result.position, result.answer, result.wrong), (4, " Paris", " Rome"))
+        parts = result.embed + result.constant + float(result.attn.sum()) + float(result.mlp.sum())
+        self.assertAlmostEqual(parts, result.total, places=2)
+        np.testing.assert_allclose(result.heads.sum(axis=1) + result.attn_bias, result.attn, atol=2e-2)
+        self.lens.generate(prompt, max_tokens=1)
+        logits = self.lens.logits(4, [" Paris", " Rome"])
+        self.assertAlmostEqual(result.total, float(logits[0] - logits[1]), places=2)
+        self.assertEqual(len(result.top(3)), 3)
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.attribution(prompt, " Paris", position=9)
+
     def test_a_sweep_finds_where_the_country_is_and_matches_a_patch_by_hand(self):
         source, target = "The capital of France is", "The capital of Italy is"
         result = self.lens.patching(source, target, " Paris", " Rome")

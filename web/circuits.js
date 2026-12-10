@@ -1,5 +1,6 @@
 // TensorLens dashboard, the circuit tools: the attention pattern of the pinned cell (which earlier tokens each
-// head read from) and activation patching between two prompts. Plain JavaScript like app.js, which this file
+// head read from), direct logit attribution for the pinned token (which layers and heads pushed its answer),
+// and activation patching between two prompts. Plain JavaScript like app.js, which this file
 // leans on through window.tensorlens. Both panels stay hidden for a model whose engine does not offer them.
 
 (function () {
@@ -13,6 +14,14 @@
     attentionPanel: document.getElementById('attention-panel'),
     attentionTitle: document.getElementById('attention-title'),
     attentionCanvas: document.getElementById('attention-canvas'),
+    attributionPanel: document.getElementById('attribution-panel'),
+    attributionTitle: document.getElementById('attribution-title'),
+    attributionForm: document.getElementById('attribution-form'),
+    attributionAnswer: document.getElementById('attribution-answer'),
+    attributionWrong: document.getElementById('attribution-wrong'),
+    attributionSummary: document.getElementById('attribution-summary'),
+    attributionWrap: document.getElementById('attribution-wrap'),
+    attributionCanvas: document.getElementById('attribution-canvas'),
     patchPanel: document.getElementById('patch-panel'),
     patchForm: document.getElementById('patch-form'),
     patchSource: document.getElementById('patch-source'),
@@ -33,6 +42,11 @@
     attentionToken: 0,
     /// The last sweep, as the server answered it.
     patch: null,
+    /// The last attribution, as the server answered it, with the position it is for.
+    attribution: null,
+    attributionToken: 0,
+    /// `gap` is the space between the two layer columns (attention, MLP) and the heads.
+    geomD: { left: 78, top: 82, cellW: 40, cellH: 20, gap: 14 },
     geomA: { left: 78, top: 96, cellW: 24, cellH: 20 },
     geomP: { left: 78, top: 96, cellW: 34, cellH: 24 },
   };
@@ -212,19 +226,189 @@
     const shown = C.attention;
     const hit = shown && cellAt(el.attentionCanvas, C.geomA, shown.heads, shown.sources, event);
     if (!hit || hit.column >= 0) return;
-    const active = headAblations(shown.layer, hit.row);
+    toggleHead(shown.layer, hit.row);
+  });
+
+  /// Switch one head off, or back on.
+  function toggleHead(layer, head) {
+    const active = headAblations(layer, head);
     const done = active.length
       ? Promise.all(active.map(function (entry) { return app.removeIntervention(entry.id); }))
           .then(app.loadInterventions)
-      : app.addIntervention({ kind: 'scale_head', layer: shown.layer, head: hit.row, factor: 0 });
+      : app.addIntervention({ kind: 'scale_head', layer: layer, head: head, factor: 0 });
     done.then(
       function () {
         app.setStatus(active.length
-          ? 'head ' + hit.row + ' of layer ' + shown.layer + ' is back on'
-          : 'head ' + hit.row + ' of layer ' + shown.layer + ' is off: Generate again to see what changes');
+          ? 'head ' + head + ' of layer ' + layer + ' is back on'
+          : 'head ' + head + ' of layer ' + layer + ' is off: Generate again to see what changes');
       },
       function (error) { app.setStatus(String(error.message || error)); }
     );
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Attribution: for the pinned token, what each layer and each head pushed the answer's logit by
+  // -------------------------------------------------------------------------------------------
+
+  function signed(value) {
+    return (value >= 0 ? '+' : '−') + app.fmt(Math.abs(value));
+  }
+
+  function metricName(result) {
+    return 'logit(“' + app.displayToken(result.answer) + '”)' +
+      (result.wrong ? ' − logit(“' + app.displayToken(result.wrong) + '”)' : '');
+  }
+
+  /// The value of a cell: column 0 is the layer's attention, 1 its MLP, 2 + h its head h.
+  function attributionValue(result, row, column) {
+    if (column === 0) return result.attn[row];
+    if (column === 1) return result.mlp[row];
+    return result.head[row * result.heads + column - 2];
+  }
+
+  function attributionX(column) {
+    const geom = C.geomD;
+    return geom.left + column * geom.cellW + (column >= 2 ? geom.gap : 0);
+  }
+
+  function drawAttribution() {
+    const result = C.attribution;
+    el.attributionWrap.hidden = !result;
+    if (!result) return;
+    const geom = C.geomD;
+    const columns = 2 + result.heads;
+    const ctx = sized(
+      el.attributionCanvas,
+      attributionX(columns) + 8,
+      geom.top + result.layers * geom.cellH + 8
+    );
+    let most = 1e-6;
+    for (let row = 0; row < result.layers; row += 1) {
+      for (let column = 0; column < columns; column += 1) {
+        most = Math.max(most, Math.abs(attributionValue(result, row, column)));
+      }
+    }
+    ctx.font = '13px ui-monospace, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (let column = 0; column < columns; column += 1) {
+      const label = column === 0 ? 'attention' : column === 1 ? 'MLP' : 'head ' + (column - 2);
+      ctx.save();
+      ctx.translate(attributionX(column) + geom.cellW / 2 + 1, geom.top - 7);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillStyle = column < 2 ? '#e8edf4' : '#cbd5e1';
+      ctx.fillText(label, 0, 0);
+      ctx.restore();
+    }
+    const layers = [];
+    for (let layer = 0; layer < result.layers; layer += 1) layers.push('layer ' + layer);
+    rowLabels(ctx, geom, layers, function () { return '#8792a4'; });
+    ctx.font = '11px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let row = 0; row < result.layers; row += 1) {
+      for (let column = 0; column < columns; column += 1) {
+        const value = attributionValue(result, row, column);
+        const fraction = value / most;
+        const x = attributionX(column);
+        const y = geom.top + row * geom.cellH;
+        ctx.fillStyle = patchColour(fraction);
+        ctx.fillRect(x, y, geom.cellW - 1, geom.cellH - 1);
+        if (Math.abs(fraction) >= 0.12) {
+          ctx.fillStyle = Math.abs(fraction) > 0.6 ? '#0b0d12' : '#cbd5e1';
+          ctx.fillText(signed(value), x + geom.cellW / 2, y + geom.cellH / 2);
+        }
+        if (column >= 2 && headAblations(row, column - 2).length) {
+          ctx.strokeStyle = '#ef4444';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(x + 0.75, y + 0.75, geom.cellW - 2.5, geom.cellH - 2.5);
+        }
+      }
+    }
+  }
+
+  function describeAttribution(result) {
+    const sum = function (values) { return values.reduce(function (total, value) { return total + value; }, 0); };
+    return metricName(result) + ' = ' + app.fmt(result.total) + ': embedding ' + signed(result.embed) +
+      ', attention ' + signed(sum(result.attn)) + ', MLPs ' + signed(sum(result.mlp)) +
+      ', constant ' + signed(result.constant) +
+      (Math.abs(result.other) > 0.005 ? ', interventions ' + signed(result.other) : '') +
+      '. A cell is what that part pushed directly, in logits: teal towards the answer, orange away.';
+  }
+
+  async function loadAttribution() {
+    const visible = has('attribution');
+    el.attributionPanel.hidden = !visible;
+    if (!visible) return;
+    const pin = S.selected;
+    const column = pin ? S.columns[pin.position] : null;
+    const token = (C.attributionToken += 1);
+    if (!column || S.columns.slice(0, pin.position + 1).some(function (entry) { return !entry; })) {
+      C.attribution = null;
+      el.attributionTitle.textContent = 'click a token in the token flow to see what pushed its answer';
+      el.attributionSummary.textContent = '';
+      drawAttribution();
+      return;
+    }
+    const top = column.next && column.next[0] ? column.next[0].token : null;
+    const answer = el.attributionAnswer.value || (top ? top.id : null);
+    if (answer === null) return;
+    const body = {
+      prompt: S.columns.slice(0, pin.position + 1).map(function (entry) { return entry.token.id; }),
+      answer: answer,
+    };
+    if (el.attributionWrong.value) body.wrong = el.attributionWrong.value;
+    el.attributionTitle.textContent =
+      'what pushed the answer after “' + app.displayToken(column.token) + '” (position ' + pin.position +
+      ') · click a head to switch it off';
+    el.attributionSummary.textContent = 'attributing…';
+    try {
+      const reply = await app.apiJson('/lens/attribute', { method: 'POST', body: JSON.stringify(body) });
+      if (token !== C.attributionToken) return;
+      C.attribution = reply;
+      el.attributionSummary.textContent = describeAttribution(reply);
+    } catch (error) {
+      if (token !== C.attributionToken) return;
+      C.attribution = null;
+      el.attributionSummary.textContent = String(error.message || error);
+    }
+    drawAttribution();
+  }
+
+  function attributionHit(event) {
+    const result = C.attribution;
+    if (!result) return null;
+    const geom = C.geomD;
+    const box = el.attributionCanvas.getBoundingClientRect();
+    const row = Math.floor((event.clientY - box.top - geom.top) / geom.cellH);
+    if (row < 0 || row >= result.layers) return null;
+    for (let column = 0; column < 2 + result.heads; column += 1) {
+      const x = event.clientX - box.left - attributionX(column);
+      if (x >= 0 && x < geom.cellW) return { row: row, column: column };
+    }
+    return null;
+  }
+
+  el.attributionForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    loadAttribution();
+  });
+  el.attributionCanvas.addEventListener('mousemove', function (event) {
+    const hit = attributionHit(event);
+    if (!hit) return hideTip();
+    const result = C.attribution;
+    const value = attributionValue(result, hit.row, hit.column);
+    const part = hit.column === 0 ? 'the attention of layer ' + hit.row
+      : hit.column === 1 ? 'the MLP of layer ' + hit.row
+      : 'head ' + (hit.column - 2) + ' of layer ' + hit.row;
+    showTip(event, part + ' pushed ' + metricName(result) + ' by ' + signed(value) +
+      (hit.column >= 2 ? '\nclick to switch the head ' +
+        (headAblations(hit.row, hit.column - 2).length ? 'back on' : 'off') : ''));
+  });
+  el.attributionCanvas.addEventListener('mouseleave', hideTip);
+  el.attributionCanvas.addEventListener('click', function (event) {
+    const hit = attributionHit(event);
+    if (hit && hit.column >= 2) toggleHead(hit.row, hit.column - 2);
   });
 
   // -------------------------------------------------------------------------------------------
@@ -360,8 +544,20 @@
       C.attentionToken += 1;
       drawAttention();
     }
-    if (kind === 'done' || kind === 'select') loadAttention();
-    if (kind === 'interventions') drawAttention();
+    if (kind === 'reset') {
+      C.attribution = null;
+      C.attributionToken += 1;
+      drawAttribution();
+    }
+    if (kind === 'done' || kind === 'select') {
+      loadAttention();
+      loadAttribution();
+    }
+    if (kind === 'interventions') {
+      drawAttention();
+      // An intervention changes what every part writes.
+      loadAttribution();
+    }
   }
 
   // views.js owns the hook app.js calls; stand behind it.
@@ -378,4 +574,5 @@
   window.tensorlensCircuits = { state: C, update: update };
   update('start');
   loadAttention();
+  loadAttribution();
 })();

@@ -1,9 +1,10 @@
 //! Dense decoder-only transformers: Pythia (GPT-NeoX) and GPT-2, one forward pass for both.
 //!
 //! [`model`] is the forward pass, [`changes`] the interventions compiled for it, [`patch`] activation
-//! patching between two prompts, and [`engine`] puts it all behind the `Engine` trait. The families
+//! patching between two prompts, [`attribute`] direct logit attribution, and [`engine`] puts it all behind the `Engine` trait. The families
 //! themselves ([`crate::pythia`], [`crate::gpt2`]) only read a config and load weights.
 
+pub mod attribute;
 pub mod changes;
 pub mod engine;
 pub mod model;

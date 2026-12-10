@@ -189,3 +189,46 @@ class Patching:
             f"Patching({len(self.source_tokens)} tokens, metric {self.target_metric:.2f} -> "
             f"{self.source_metric:.2f}, sites: {', '.join(self.grids)})"
         )
+
+
+class Attribution:
+    """A direct logit attribution (``Client.attribution``): what each part of the model pushed the metric
+    by, through what it wrote to the stream. The metric is the logit of ``answer`` at ``position``, minus
+    the logit of ``wrong`` when one was given.
+
+    ``embed``, ``constant``, ``other`` and every entry of ``attn`` and ``mlp`` add up to ``total``. ``heads``
+    splits each layer's ``attn`` by head (with ``attn_bias``, the part that is no head's).
+    """
+
+    def __init__(self, body: Dict[str, Any]):
+        self.tokens: List[str] = [token["text"] for token in body["tokens"]]
+        self.answer: str = body["answer"]["text"]
+        self.wrong: Optional[str] = body["wrong"]["text"] if body.get("wrong") else None
+        self.position: int = body["position"]
+        #: The metric as the model computes it.
+        self.total: float = body["total"]
+        #: The embedding, the final norm's bias, and what interventions added directly (0 on a plain model).
+        self.embed: float = body["embed"]
+        self.constant: float = body["constant"]
+        self.other: float = body["other"]
+        #: Per layer: what its attention and its MLP wrote.
+        self.attn: np.ndarray = np.asarray(body["attn"], dtype=np.float32)
+        self.mlp: np.ndarray = np.asarray(body["mlp"], dtype=np.float32)
+        #: ``[layer, head]``.
+        self.heads: np.ndarray = np.asarray(body["head"], dtype=np.float32).reshape(
+            body["layers"], body["heads"])
+        self.attn_bias: np.ndarray = np.asarray(body["attn_bias"], dtype=np.float32)
+
+    def top(self, count: int = 8) -> List[Tuple[str, float]]:
+        """The heads and MLPs that pushed the most, either way: ``("15.7", 3.2)`` is head 7 of layer 15,
+        ``("mlp 23", 4.1)`` the MLP of layer 23."""
+        parts = [(f"{layer}.{head}", float(value)) for (layer, head), value in np.ndenumerate(self.heads)]
+        parts += [(f"mlp {layer}", float(value)) for layer, value in enumerate(self.mlp)]
+        return sorted(parts, key=lambda part: -abs(part[1]))[:count]
+
+    def __repr__(self) -> str:
+        name = f"logit({self.answer!r})" + (f" - logit({self.wrong!r})" if self.wrong else "")
+        return (
+            f"Attribution({name} = {self.total:.2f}: embed {self.embed:+.2f}, attention "
+            f"{float(self.attn.sum()):+.2f}, MLPs {float(self.mlp.sum()):+.2f}, constant {self.constant:+.2f})"
+        )
