@@ -764,3 +764,25 @@ strong.busy::before {
     grid-template-columns: 1fr;
   }
 }
+
+.probe-title {
+  margin-top: 12px;
+}
+
+#probe-canvas {
+  display: block;
+  cursor: pointer;
+}
+
+.probe-strip {
+  margin-top: 8px;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.9;
+  white-space: pre-wrap;
+}
+
+.probe-strip span {
+  padding: 2px 0;
+  border-radius: 3px;
+}

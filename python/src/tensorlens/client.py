@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Union
 
 import numpy as np
 
-from .run import Attribution, Patching, Run
+from .run import Attribution, Patching, Probe, Run
 
 SITES = ("resid_pre", "attn_out", "mlp_out")
 PATCH_SITES = SITES + ("head",)
@@ -304,6 +304,32 @@ class Client:
             shape = tuple(int(size) for size in response.headers["x-tensorlens-shape"].split(","))
             raw = response.read()
         return np.frombuffer(raw, dtype="<f4").reshape(shape).astype(np.float32)
+
+    def probe(self, prompts: Sequence[Union[str, Sequence[int]]], labels: Sequence[str],
+              site: str = "resid_pre", layers: Optional[Sequence[int]] = None) -> Probe:
+        """Fit a linear probe at every layer: can ``labels`` (one per prompt, two different labels in all)
+        be read off ``site`` at each prompt's last token with a straight line?
+
+            probe = lens.probe(reviews, ["positive"] * 8 + ["negative"] * 8)
+            probe.accuracy          # per layer, on prompts held out of the fit
+            lens.generate("I loved it.", max_tokens=8)
+            lens.probe_scores(probe.best_layer, 6)   # the run just made, its first 6 tokens
+
+        A probe that works shows the label is readable there, not that the model uses it.
+        """
+        _check_site(site)
+        body: Dict[str, Any] = {"prompts": [_tokens(prompt) for prompt in prompts], "site": site,
+                                "labels": [str(label) for label in labels]}
+        if layers is not None:
+            body["layers"] = [int(layer) for layer in layers]
+        return Probe(self._call("POST", "/lens/capture", body))
+
+    def probe_scores(self, layer: int, positions: int) -> np.ndarray:
+        """The engine's most recent request read by the probe of ``layer`` (from the last ``probe`` call):
+        one score for each of the first ``positions`` positions, negative for the first label and positive
+        for the second."""
+        reply = self._call("GET", "/lens/probe/scores", query={"layer": layer, "positions": positions})
+        return np.asarray(reply["scores"], dtype=np.float32)
 
     def attribution(self, prompt: Union[str, Sequence[int]], answer: Union[str, int],
                     wrong: Union[str, int, None] = None, position: Optional[int] = None) -> Attribution:

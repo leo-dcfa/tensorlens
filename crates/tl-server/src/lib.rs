@@ -8,6 +8,7 @@ mod error;
 pub mod mock;
 pub mod models;
 mod openai;
+mod probe;
 mod project;
 mod routes;
 mod state;
@@ -60,6 +61,7 @@ pub fn router(state: AppState) -> Router {
         .route("/lens/patch", post(routes::patch))
         .route("/lens/attribute", post(routes::attribute))
         .route("/lens/capture", post(routes::capture))
+        .route("/lens/probe/scores", get(routes::probe_scores))
         .route(
             "/lens/kernels",
             get(routes::kernels).post(routes::set_kernel),

@@ -593,6 +593,41 @@ async fn circuit_routes_check_their_arguments_and_pass_on_the_engines_refusal() 
             StatusCode::BAD_REQUEST,
         ),
         (
+            // One label per prompt.
+            post(
+                "/lens/capture",
+                &json!({ "prompts": [[1], [2]], "labels": ["a"] }),
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            // Two different labels, no more.
+            post(
+                "/lens/capture",
+                &json!({ "prompts": [[1], [2], [3], [4], [5], [6]], "labels": ["a", "a", "b", "b", "c", "c"] }),
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            // Two prompts of each label at least.
+            post(
+                "/lens/capture",
+                &json!({ "prompts": [[1], [2], [3]], "labels": ["a", "a", "b"] }),
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post(
+                "/lens/capture",
+                &json!({ "prompts": [[1], [2], [3], [4]], "labels": ["a", "a", "b", "b"], "format": "f32" }),
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            get("/lens/probe/scores?layer=0&positions=1"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
             post(
                 "/lens/capture",
                 &json!({ "prompts": [[1, 2], [3]], "site": "mlp_out" }),

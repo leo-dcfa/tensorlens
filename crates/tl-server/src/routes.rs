@@ -1,7 +1,7 @@
 //! The lens routes, the model routes and the embedded dashboard.
 
 use crate::error::{ApiError, ApiResult};
-use crate::state::AppState;
+use crate::state::{AppState, ProbeSet};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
@@ -462,6 +462,40 @@ struct CaptureBody {
     /// `f32`: the activations themselves, as raw little-endian 32-bit floats.
     #[serde(default)]
     format: Option<String>,
+    /// A label per prompt, two different labels in all: fit a linear probe at every layer, report how
+    /// often each is right on prompts held out of its fit, and keep the probes for `/lens/probe/scores`.
+    #[serde(default)]
+    labels: Option<Vec<String>>,
+}
+
+/// The two labels of a probe and which prompts carry the second, or why the labels cannot be probed.
+fn probe_labels(labels: &[String], prompts: usize) -> ApiResult<([String; 2], Vec<bool>)> {
+    if labels.len() != prompts {
+        return Err(ApiError::invalid(format!(
+            "a probe needs one label per prompt: there are {prompts} prompts and {} labels",
+            labels.len()
+        )));
+    }
+    let mut names: Vec<&String> = Vec::new();
+    for label in labels {
+        if !names.contains(&label) {
+            names.push(label);
+        }
+    }
+    if names.len() != 2 {
+        return Err(ApiError::invalid(format!(
+            "a probe tells two labels apart, these prompts have {}: {names:?}",
+            names.len()
+        )));
+    }
+    let second: Vec<bool> = labels.iter().map(|label| label == names[1]).collect();
+    if crate::probe::folds(&second) < 2 {
+        return Err(ApiError::invalid(
+            "a probe needs at least two prompts of each label, to hold some out of the fit"
+                .to_string(),
+        ));
+    }
+    Ok(([names[0].clone(), names[1].clone()], second))
 }
 
 /// The activation of one site at the last token of each of many prompts. It takes its turn in the
@@ -478,8 +512,19 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
             )))
         }
     };
+    let labelled = body
+        .labels
+        .as_ref()
+        .map(|labels| probe_labels(labels, body.prompts.len()))
+        .transpose()?;
+    if labelled.is_some() && raw {
+        return Err(ApiError::invalid(
+            "labels fit a probe, which the f32 format has no room to report: leave the format out",
+        ));
+    }
     let _turn = state.queue().await;
     let engine = state.engine();
+    let model = state.info().name.clone();
     let prompts = body
         .prompts
         .iter()
@@ -495,16 +540,24 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
         layers: body.layers,
     };
     let site = request.site;
-    let work = tokio::task::spawn_blocking(move || -> tl_api::Result<(tl_api::Capture, Value)> {
+    type Work = (
+        tl_api::Capture,
+        Value,
+        Option<(Vec<crate::probe::Probe>, Value)>,
+    );
+    let second = labelled.as_ref().map(|(_, second)| second.clone());
+    let work = tokio::task::spawn_blocking(move || -> tl_api::Result<Work> {
         let capture = engine.capture(&request)?;
         if raw {
-            return Ok((capture, Value::Null));
+            return Ok((capture, Value::Null, None));
         }
         let count = capture.prompts as usize;
         let width = capture.width as usize;
         let layers = capture.layers.len();
         let mut points: Vec<Vec<[f32; 2]>> = Vec::with_capacity(layers);
         let mut explained = Vec::with_capacity(layers);
+        let mut probes = Vec::new();
+        let mut accuracy = Vec::new();
         for layer in 0..layers {
             // This layer's rows, one per prompt.
             let rows: Vec<f32> = (0..count)
@@ -520,11 +573,27 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
             }
             points.push(plane);
             explained.push(share);
+            if let Some(second) = &second {
+                let folds = crate::probe::folds(second);
+                accuracy.push(crate::probe::held_out_accuracy(&rows, width, second, folds));
+                probes.push(crate::probe::fit(&rows, width, second));
+            }
         }
         let projection = json!({ "points": points, "explained": explained });
-        Ok((capture, projection))
+        let fitted = second.as_ref().map(|second| {
+            let best = (0..accuracy.len())
+                .max_by(|a, b| accuracy[*a].total_cmp(&accuracy[*b]).then(b.cmp(a)))
+                .unwrap_or(0);
+            let report = json!({
+                "accuracy": accuracy,
+                "folds": crate::probe::folds(second),
+                "best_layer": capture.layers[best],
+            });
+            (probes, report)
+        });
+        Ok((capture, projection, fitted))
     });
-    let (capture, projection) = work
+    let (capture, projection, fitted) = work
         .await
         .map_err(|error| ApiError::internal(format!("the capture failed: {error}")))??;
     if raw {
@@ -547,15 +616,63 @@ pub(crate) async fn capture(State(state): State<AppState>, body: Bytes) -> ApiRe
         )
             .into_response());
     }
-    Ok(Json(json!({
+    let mut reply = json!({
         "prompts": capture.prompts,
         "site": site,
         "layers": capture.layers,
         "width": capture.width,
         "last_tokens": prompts.iter().map(|prompt| prompt.last()).collect::<Vec<_>>(),
         "projection": projection,
-    }))
-    .into_response())
+    });
+    if let (Some((probes, mut report)), Some((labels, _))) = (fitted, labelled) {
+        report["labels"] = json!(labels);
+        reply["probe"] = report;
+        state.set_probes(ProbeSet {
+            model,
+            site,
+            layers: capture.layers.clone(),
+            labels,
+            probes,
+        });
+    }
+    Ok(Json(reply).into_response())
+}
+
+/// The last request scored by the probe of one layer: a number per position, negative for the first
+/// label and positive for the second.
+pub(crate) async fn probe_scores(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let layer = number::<u16>(&params, "layer")?;
+    let positions = number::<u32>(&params, "positions")?;
+    let Some(set) = state.probes() else {
+        return Err(ApiError::invalid(
+            "no probe has been fitted yet: run a capture with labels first",
+        ));
+    };
+    if set.model != state.info().name {
+        return Err(ApiError::invalid(format!(
+            "the probe was fitted on {}, not on the model that is running",
+            set.model
+        )));
+    }
+    let Some(index) = set.layers.iter().position(|kept| *kept == layer) else {
+        return Err(ApiError::invalid(format!(
+            "no probe was fitted at layer {layer}"
+        )));
+    };
+    let engine = state.engine();
+    let probe = &set.probes[index];
+    let scores = (0..positions)
+        .map(|position| Ok(probe.score(&engine.read_activation(layer, set.site, position)?)))
+        .collect::<ApiResult<Vec<f32>>>()?;
+    Ok(Json(json!({
+        "layer": layer,
+        "site": set.site,
+        "labels": set.labels,
+        "scores": scores,
+    })))
 }
 
 // ---------------------------------------------------------------------------------------------

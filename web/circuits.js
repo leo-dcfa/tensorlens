@@ -31,6 +31,10 @@
     captureLegend: document.getElementById('capture-legend'),
     captureSummary: document.getElementById('capture-summary'),
     captureCanvas: document.getElementById('capture-canvas'),
+    probeBox: document.getElementById('probe-box'),
+    probeSummary: document.getElementById('probe-summary'),
+    probeCanvas: document.getElementById('probe-canvas'),
+    probeStrip: document.getElementById('probe-strip'),
     patchPanel: document.getElementById('patch-panel'),
     patchForm: document.getElementById('patch-form'),
     patchSource: document.getElementById('patch-source'),
@@ -55,6 +59,9 @@
     capture: null,
     captureTimer: null,
     geomC: { width: 560, height: 400, pad: 28 },
+    /// The accuracy curve: `left` and `right` are the room for the axis labels.
+    geomB: { width: 560, height: 130, left: 44, right: 12, top: 10, bottom: 22 },
+    probeToken: 0,
     /// The last attribution, as the server answered it, with the position it is for.
     attribution: null,
     attributionToken: 0,
@@ -627,6 +634,13 @@
       prompts: entries.map(function (entry) { return entry.text; }),
       site: el.captureSite.value,
     };
+    // Two labels, each on two prompts or more: a probe can be fitted.
+    const counts = {};
+    entries.forEach(function (entry) { counts[entry.label] = (counts[entry.label] || 0) + 1; });
+    const names = Object.keys(counts);
+    if (names.length === 2 && counts[names[0]] >= 2 && counts[names[1]] >= 2) {
+      body.labels = entries.map(function (entry) { return entry.label; });
+    }
     app.apiJson('/lens/capture', { method: 'POST', body: JSON.stringify(body) }).then(
       function (reply) {
         const labels = [];
@@ -638,6 +652,7 @@
           explained: reply.projection.explained,
           entries: entries,
           labels: labels,
+          probe: reply.probe || null,
         };
         el.captureLayer.max = String(reply.layers.length - 1);
         el.captureLayer.value = String(reply.layers.length - 1);
@@ -651,19 +666,131 @@
           item.append(dot, label || 'no label');
           el.captureLegend.append(item);
         });
+        if (reply.probe) el.captureLayer.value = String(reply.layers.indexOf(reply.probe.best_layer));
         drawCapture();
+        drawProbe();
+        loadProbeScores();
       },
       function (error) {
         C.capture = null;
         el.captureSummary.textContent = String(error.message || error);
         drawCapture();
+        drawProbe();
       }
     );
   });
   el.captureLayer.addEventListener('input', function () {
     stopCapturePlay();
     drawCapture();
+    drawProbe();
+    loadProbeScores();
   });
+
+  // The probe of the prompt set: how often it is right, layer by layer, and the last request read by it.
+
+  function probeX(index) {
+    const geom = C.geomB;
+    const count = C.capture.layers.length;
+    return geom.left + (count < 2 ? 0 : index / (count - 1)) * (geom.width - geom.left - geom.right);
+  }
+
+  function probeY(accuracy) {
+    const geom = C.geomB;
+    // The axis runs from 40% to 100%: a coin toss sits near the bottom.
+    const share = Math.max(0, Math.min(1, (accuracy - 0.4) / 0.6));
+    return geom.height - geom.bottom - share * (geom.height - geom.top - geom.bottom);
+  }
+
+  function drawProbe() {
+    const shown = C.capture;
+    const probe = shown && shown.probe;
+    el.probeBox.hidden = !probe;
+    if (!probe) return;
+    const geom = C.geomB;
+    const ctx = sized(el.probeCanvas, geom.width, geom.height);
+    const index = Number(el.captureLayer.value);
+    ctx.font = '11px ui-monospace, monospace';
+    ctx.textBaseline = 'middle';
+    [0.5, 0.75, 1].forEach(function (level) {
+      ctx.strokeStyle = level === 0.5 ? '#3a4556' : '#232b38';
+      ctx.beginPath();
+      ctx.moveTo(geom.left, probeY(level));
+      ctx.lineTo(geom.width - geom.right, probeY(level));
+      ctx.stroke();
+      ctx.fillStyle = '#8792a4';
+      ctx.textAlign = 'right';
+      ctx.fillText((level * 100).toFixed(0) + '%', geom.left - 6, probeY(level));
+    });
+    ctx.textAlign = 'center';
+    ctx.fillText('layer ' + shown.layers[0], probeX(0), geom.height - 8);
+    ctx.fillText('layer ' + shown.layers[shown.layers.length - 1], probeX(shown.layers.length - 1) - 14, geom.height - 8);
+    ctx.strokeStyle = '#3a4556';
+    ctx.beginPath();
+    ctx.moveTo(probeX(index), geom.top);
+    ctx.lineTo(probeX(index), geom.height - geom.bottom);
+    ctx.stroke();
+    ctx.strokeStyle = '#5eead4';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    probe.accuracy.forEach(function (accuracy, layer) {
+      if (layer === 0) ctx.moveTo(probeX(layer), probeY(accuracy));
+      else ctx.lineTo(probeX(layer), probeY(accuracy));
+    });
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    probe.accuracy.forEach(function (accuracy, layer) {
+      ctx.fillStyle = layer === index ? '#ffffff' : '#5eead4';
+      ctx.beginPath();
+      ctx.arc(probeX(layer), probeY(accuracy), layer === index ? 4.5 : 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    el.probeSummary.textContent =
+      '“' + probe.labels[0] + '” or “' + probe.labels[1] + '”, read off ' + shown.site + ' with a straight line · at layer ' +
+      shown.layers[index] + ' it is right on ' + app.pct(probe.accuracy[index]) +
+      ' of held-out prompts (50% is a coin toss) · click the curve to move';
+  }
+
+  el.probeCanvas.addEventListener('click', function (event) {
+    if (!C.capture || !C.capture.probe) return;
+    const box = el.probeCanvas.getBoundingClientRect();
+    const geom = C.geomB;
+    const count = C.capture.layers.length;
+    const share = (event.clientX - box.left - geom.left) / (geom.width - geom.left - geom.right);
+    el.captureLayer.value = String(Math.max(0, Math.min(count - 1, Math.round(share * (count - 1)))));
+    el.captureLayer.dispatchEvent(new Event('input'));
+  });
+
+  /// Read the last request with the probe of the layer shown: each token gets the colour of the label the
+  /// probe reads there, stronger the surer it is.
+  async function loadProbeScores() {
+    const shown = C.capture;
+    const token = (C.probeToken += 1);
+    if (!shown || !shown.probe) return;
+    const columns = S.columns.filter(Boolean);
+    if (!columns.length) {
+      el.probeStrip.textContent = 'Generate some text and the probe reads it here, token by token.';
+      return;
+    }
+    const layer = shown.layers[Number(el.captureLayer.value)];
+    try {
+      const reply = await app.apiJson('/lens/probe/scores?layer=' + layer + '&positions=' + columns.length);
+      if (token !== C.probeToken) return;
+      el.probeStrip.textContent = '';
+      reply.scores.forEach(function (score, position) {
+        const span = document.createElement('span');
+        const strength = Math.min(1, Math.abs(score));
+        const colour = captureColour(reply.labels[score < 0 ? 0 : 1]);
+        // The colour as a tint behind the text, so the text stays readable.
+        span.style.background = colour + Math.round(strength * 150 + 16).toString(16).padStart(2, '0');
+        span.textContent = columns[position].token.text;
+        span.title = '“' + reply.labels[score < 0 ? 0 : 1] + '” (score ' + app.fmt(score) + ')';
+        el.probeStrip.append(span);
+      });
+    } catch (error) {
+      if (token !== C.probeToken) return;
+      el.probeStrip.textContent = String(error.message || error);
+    }
+  }
   el.capturePlay.addEventListener('click', function () {
     if (C.captureTimer) return stopCapturePlay();
     el.capturePlay.textContent = 'stop';
@@ -718,6 +845,7 @@
       loadAttention();
       loadAttribution();
     }
+    if (kind === 'done') loadProbeScores();
     if (kind === 'interventions') {
       drawAttention();
       // An intervention changes what every part writes.

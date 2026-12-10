@@ -83,6 +83,16 @@ x[:, 12]                                                  # every prompt at laye
 lens.capture(prompts, site="mlp_out", layers=[4, 8])      # another site, some layers
 ```
 
+A probe asks whether two labels can be told apart from those activations with a straight line, layer by
+layer:
+
+```python
+probe = lens.probe(reviews, ["positive"] * 8 + ["negative"] * 8)
+probe.accuracy                            # per layer, on prompts held out of the fit; 0.5 is a coin toss
+run = lens.generate("The dessert was wonderful", max_tokens=4)
+lens.probe_scores(probe.best_layer, run.prompt_tokens)    # that run read by the probe, token by token
+```
+
 Sites are `resid_pre` (the residual stream entering a layer), `attn_out` and `mlp_out`. A looped model visits
 some layers several times: interventions name a *layer* (optionally `passes=[0, 2]`), traces and activations
 name a *visit*; `lens.visits` lists which layer each visit runs.

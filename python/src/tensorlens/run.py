@@ -232,3 +232,31 @@ class Attribution:
             f"Attribution({name} = {self.total:.2f}: embed {self.embed:+.2f}, attention "
             f"{float(self.attn.sum()):+.2f}, MLPs {float(self.mlp.sum()):+.2f}, constant {self.constant:+.2f})"
         )
+
+
+class Probe:
+    """Linear probes fitted on a labelled set of prompts (``Client.probe``), one per layer.
+
+    ``accuracy[i]`` is how often the probe of ``layers[i]`` is right about prompts held out of its fit; with
+    two balanced labels 0.5 is a coin toss. ``points[i]`` is the set at that layer on its two directions of
+    largest variance, ``[prompt, 2]``. The engine keeps the probes: ``Client.probe_scores`` reads the last
+    request with one of them.
+    """
+
+    def __init__(self, body: Dict[str, Any]):
+        probe = body["probe"]
+        self.site: str = body["site"]
+        self.layers: List[int] = list(body["layers"])
+        #: A negative score reads as ``labels[0]``, a positive one as ``labels[1]``.
+        self.labels: Tuple[str, str] = tuple(probe["labels"])
+        self.accuracy: np.ndarray = np.asarray(probe["accuracy"], dtype=np.float32)
+        self.folds: int = probe["folds"]
+        self.best_layer: int = probe["best_layer"]
+        self.points: np.ndarray = np.asarray(body["projection"]["points"], dtype=np.float32)
+
+    def __repr__(self) -> str:
+        best = float(self.accuracy[self.layers.index(self.best_layer)])
+        return (
+            f"Probe({self.labels[0]!r} or {self.labels[1]!r} on {self.site}: best at layer "
+            f"{self.best_layer}, {best:.0%} of held-out prompts right)"
+        )

@@ -63,6 +63,18 @@ pub struct AppState {
     client_stall: Duration,
     ws_send_timeout: Duration,
     stream_buffer: usize,
+    probes: Arc<std::sync::Mutex<Option<ProbeSet>>>,
+}
+
+/// The probes fitted by the last labelled capture: one per layer, for the model they were fitted on.
+#[derive(Debug, Clone)]
+pub struct ProbeSet {
+    pub model: String,
+    pub site: tl_api::Site,
+    pub layers: Vec<u16>,
+    /// A negative score reads as the first label, a positive one as the second.
+    pub labels: [String; 2],
+    pub probes: Vec<crate::probe::Probe>,
 }
 
 impl AppState {
@@ -81,6 +93,7 @@ impl AppState {
             client_stall: DEFAULT_CLIENT_STALL,
             ws_send_timeout: DEFAULT_WS_SEND_TIMEOUT,
             stream_buffer: DEFAULT_STREAM_BUFFER,
+            probes: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -143,6 +156,21 @@ impl AppState {
     }
 
     /// The one-at-a-time generation queue. Hold the guard for as long as the engine runs.
+    /// Keep the probes of the last labelled capture, replacing any before.
+    pub fn set_probes(&self, probes: ProbeSet) {
+        *self
+            .probes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(probes);
+    }
+
+    pub fn probes(&self) -> Option<ProbeSet> {
+        self.probes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     pub async fn queue(&self) -> OwnedMutexGuard<()> {
         self.gate.clone().lock_owned().await
     }

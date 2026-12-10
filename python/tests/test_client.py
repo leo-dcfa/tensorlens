@@ -255,6 +255,28 @@ class CircuitTest(unittest.TestCase):
         with self.assertRaises(tensorlens.TensorlensError):
             self.lens.capture([])
 
+    def test_a_probe_finds_a_label_that_is_there_and_reads_the_last_run(self):
+        # The label is the language of the sentence: easy, and readable long before the last layer.
+        english = ["The cat sat on the mat and", "I went to the shop to buy", "She said that the weather was",
+                   "We walked along the river and", "He opened the door and saw", "They asked me where the"]
+        french = ["Le chat est sur le tapis et", "Je suis allé au magasin pour", "Elle a dit que le temps était",
+                  "Nous avons marché le long de la", "Il a ouvert la porte et a vu", "Ils m'ont demandé où le"]
+        probe = self.lens.probe(english + french, ["english"] * 6 + ["french"] * 6)
+        layers = self.lens.info["num_layers"]
+        self.assertEqual(probe.labels, ("english", "french"))
+        self.assertEqual(probe.accuracy.shape, (layers,))
+        self.assertEqual(probe.points.shape, (layers, 12, 2))
+        self.assertGreaterEqual(float(probe.accuracy.max()), 0.9)
+        self.assertIn(probe.best_layer, range(layers))
+        # A run in each language is read as its language at its last token.
+        for text, sign in (("My brother and I went to the", -1.0), ("Mon frère et moi sommes allés au", 1.0)):
+            run = self.lens.generate(text, max_tokens=1)
+            scores = self.lens.probe_scores(probe.best_layer, run.prompt_tokens)
+            self.assertEqual(scores.shape, (run.prompt_tokens,))
+            self.assertGreater(float(scores[-1]) * sign, 0.0)
+        with self.assertRaises(tensorlens.TensorlensError):
+            self.lens.probe(english, ["english"] * 6)
+
     def test_an_attribution_adds_up_to_the_logit_difference(self):
         prompt = "The capital of France is"
         result = self.lens.attribution(prompt, " Paris", " Rome")

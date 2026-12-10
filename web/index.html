@@ -210,6 +210,20 @@ negative | Everyone in the cinema was yawning. Overall, the movie was</textarea>
         </div>
         <div id="capture-summary" class="muted patch-summary">Run the set to see it.</div>
         <div class="canvas-wrap small"><canvas id="capture-canvas"></canvas></div>
+        <div id="probe-box" hidden>
+          <div class="row probe-title">
+            <strong><span class="tip" tabindex="0" data-tip="A linear probe asks: can the label be read off the activation with a straight line?
+
+With two labels, a probe is fitted at every layer. The curve is how often each layer&#x27;s probe is right about prompts that were held out of its fit: 50% is a coin toss, 100% means the label is there to be read. Click the curve to move to a layer.
+
+Below it, the last text you generated is read by the probe of the layer shown, token by token. The probe was fitted on last tokens only, so on the tokens before take it as a rough reading.
+
+A probe that works shows the label is readable there, not that the model uses it. To test that, steer along it.">probe</span></strong>
+            <span id="probe-summary" class="muted"></span>
+          </div>
+          <canvas id="probe-canvas"></canvas>
+          <div id="probe-strip" class="probe-strip"></div>
+        </div>
       </div>
     </div>
   </section>
