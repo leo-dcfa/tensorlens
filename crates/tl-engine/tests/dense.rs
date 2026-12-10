@@ -996,6 +996,64 @@ fn check_attribution(name: &str) {
     let ablated = engine.attribute(&request).unwrap();
     assert_eq!(ablated.head[(layers - 1) * heads], 0.0);
     assert!(engine.remove_intervention(id));
+    // With a layer's attention scaled, its heads are still shares of what attention adds.
+    for factor in [0.0, 0.5] {
+        let id = engine
+            .add_intervention(Intervention::ScaleSublayer {
+                layer: 1,
+                site: Site::AttnOut,
+                factor,
+                passes: PassFilter::All,
+            })
+            .unwrap();
+        let scaled = engine.attribute(&request).unwrap();
+        let by_head: f32 = scaled.head[heads..][..heads].iter().sum();
+        assert!(
+            (by_head + scaled.attn_bias[1] - scaled.attn[1]).abs() < slack,
+            "{name}: attention scaled by {factor}: heads {by_head} + bias {} is not attention {}",
+            scaled.attn_bias[1],
+            scaled.attn[1]
+        );
+        assert!(engine.remove_intervention(id));
+    }
+    // A factor that overflows is refused, not answered with a number that is not one.
+    let id = engine
+        .add_intervention(Intervention::ScaleSublayer {
+            layer: 0,
+            site: Site::MlpOut,
+            factor: 3e38,
+            passes: PassFilter::All,
+        })
+        .unwrap();
+    assert!(matches!(
+        engine.attribute(&request),
+        Err(EngineError::Invalid(_))
+    ));
+    let sweep = PatchRequest {
+        source: tokens.clone(),
+        target: tokens.clone(),
+        answer: paris,
+        wrong: Some(rome),
+        sites: vec![PatchSite::Head],
+    };
+    assert!(matches!(engine.patch(&sweep), Err(EngineError::Invalid(_))));
+    assert!(engine.remove_intervention(id));
+    // A site or a layer named twice is refused.
+    assert!(matches!(
+        engine.patch(&PatchRequest {
+            sites: vec![PatchSite::Head, PatchSite::Head],
+            ..sweep
+        }),
+        Err(EngineError::Invalid(_))
+    ));
+    assert!(matches!(
+        engine.capture(&CaptureRequest {
+            prompts: vec![tokens.clone()],
+            site: Site::ResidPre,
+            layers: vec![0, 0],
+        }),
+        Err(EngineError::Invalid(_))
+    ));
     // Bad requests are refused.
     for bad in [
         AttributeRequest {

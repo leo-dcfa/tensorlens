@@ -113,7 +113,15 @@ impl Dictionary {
                 .and_then(|value| value.as_bool())
                 .unwrap_or(default)
         };
-        let centre = flag("centre_input", true);
+        // A dictionary trained on TransformerLens activations read a stream whose mean over its
+        // dimensions was removed, unless the model was loaded without that processing, which SAELens
+        // records. `centre_input` overrides either.
+        let trained_centred = config
+            .get("model_from_pretrained_kwargs")
+            .and_then(|kwargs| kwargs.get("center_writing_weights"))
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true);
+        let centre = flag("centre_input", trained_centred);
         let offset_input = flag("apply_b_dec_to_input", true);
 
         let file = Safetensors::open(folder.join("sae_weights.safetensors"))?;

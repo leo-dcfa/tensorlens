@@ -152,6 +152,13 @@ pub fn pull_back(ops: &[Op], grad: &mut [f32], rows: usize, width: usize) {
     }
 }
 
+/// [`pull_back`] for the gradient at one sequence position.
+pub fn pull_back_at(ops: &[Op], grad: &mut [f32], position: usize, width: usize) {
+    for op in ops.iter().rev() {
+        op.pull_back(grad, 1, width, position);
+    }
+}
+
 impl LayerChange {
     pub fn apply_resid(&self, values: &mut [f32], rows: usize, width: usize, offset: usize) {
         apply(&self.resid, values, rows, width, offset);

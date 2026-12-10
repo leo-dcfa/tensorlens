@@ -105,9 +105,15 @@ pub fn attribute(
         attn.push(dot(&direction, &at(&visit.attn_out)));
         mlp.push(dot(&direction, &at(&visit.mlp_out)));
         // The direction seen from before the output projection: `weight^T * direction`.
+        // What attention adds may itself be changed (a sublayer scaled or switched off, a patch): the
+        // heads are read through those changes, so that their shares stay shares of `attn`.
         let out = &model.layers[index].attention_out;
+        let mut seen = direction.clone();
+        if let Some(change) = base.get(index).and_then(|change| change.as_ref()) {
+            crate::dense::changes::pull_back_at(&change.attn, &mut seen, position, width);
+        }
         let mut before = vec![0.0f32; width];
-        for (row, d) in out.weight.data.chunks_exact(width).zip(&direction) {
+        for (row, d) in out.weight.data.chunks_exact(width).zip(&seen) {
             for (sum, w) in before.iter_mut().zip(row) {
                 *sum += w * d;
             }
@@ -117,7 +123,14 @@ pub fn attribute(
             let range = slot * head_size..(slot + 1) * head_size;
             head.push(dot(&before[range.clone()], &mix[range]));
         }
-        attn_bias.push(dot(&direction, &out.bias));
+        attn_bias.push(dot(&seen, &out.bias));
+    }
+    if !total.is_finite() {
+        return invalid(
+            "the logit is not a finite number: an active intervention drives the activations out of \
+             range"
+                .to_string(),
+        );
     }
     let embed = dot(&direction, &embedding);
     let parts = embed + constant + attn.iter().sum::<f32>() + mlp.iter().sum::<f32>();

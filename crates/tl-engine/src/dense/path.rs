@@ -37,6 +37,7 @@ pub fn sweep(
     )?;
     let spec = &model.spec;
     let (layers, heads) = (spec.layers, spec.heads);
+    crate::dense::patch::budget(model, layers * heads, request.source.len())?;
     let receiver = request
         .receiver
         .map(|head| (head.layer as usize, head.head as usize));

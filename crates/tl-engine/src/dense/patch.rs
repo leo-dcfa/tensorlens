@@ -62,6 +62,13 @@ pub(crate) fn record(
     let mut x = model.embed_sequence(ids).map_err(internal)?;
     let mut state = model.new_state();
     let (visits, attention) = model.run_layers(0, &mut x, ids.len(), &mut state, base, true);
+    if !metric.of(&x)?.is_finite() {
+        return invalid(
+            "the metric is not a finite number: an active intervention drives the activations out of \
+             range"
+                .to_string(),
+        );
+    }
     let (mut resid, mut attn, mut mlp) = (Vec::new(), Vec::new(), Vec::new());
     for visit in visits {
         resid.push(visit.resid_pre);
@@ -120,6 +127,28 @@ pub(crate) fn check(model: &DenseModel, request: &PatchRequest) -> Result<()> {
     if request.sites.is_empty() {
         return invalid("name at least one site to patch".to_string());
     }
+    let mut seen = std::collections::HashSet::new();
+    if let Some(site) = request.sites.iter().find(|site| !seen.insert(**site)) {
+        return invalid(format!("the site {site:?} is named twice"));
+    }
+    Ok(())
+}
+
+/// The most work one exact sweep may be, in runs x tokens x layers x width squared: about a quarter of
+/// an hour on a laptop CPU. A sweep cannot be stopped once it runs, and it holds the engine.
+const MAX_SWEEP_WORK: f64 = 1e13;
+
+/// Refuse a sweep of `runs` forward passes over `rows` tokens that would hold the engine too long.
+pub(crate) fn budget(model: &DenseModel, runs: usize, rows: usize) -> Result<()> {
+    let spec = &model.spec;
+    let work = runs as f64 * rows as f64 * spec.layers as f64 * (spec.hidden as f64).powi(2);
+    if work > MAX_SWEEP_WORK {
+        return invalid(format!(
+            "this sweep is {runs} runs of {rows} tokens, about {:.0} times what one request may hold \
+             the engine for: shorten the prompts, name fewer sites, or ask for the estimate",
+            (work / MAX_SWEEP_WORK).ceil()
+        ));
+    }
     Ok(())
 }
 
@@ -132,6 +161,15 @@ pub fn sweep(
     check(model, request)?;
     let spec = &model.spec;
     let rows = request.source.len();
+    let runs: usize = request
+        .sites
+        .iter()
+        .map(|site| match site {
+            PatchSite::Head => spec.layers * spec.heads,
+            _ => spec.layers * rows,
+        })
+        .sum();
+    budget(model, runs, rows)?;
     let metric = Metric {
         model,
         answer: request.answer,

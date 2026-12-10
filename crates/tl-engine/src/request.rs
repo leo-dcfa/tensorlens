@@ -172,7 +172,19 @@ pub(crate) fn run(
     // 2. Generate, one token at a time, with the cached state.
     let mut generated: Vec<u32> = Vec::new();
     let mut finish = FinishReason::Length;
-    let mut next = sampler.pick(logits.as_ref().expect("the prompt was read"));
+    let finite = |row: &[f32]| -> Result<()> {
+        if row.iter().any(|value| value.is_nan()) {
+            return Err(EngineError::Invalid(
+                "the model's output is not a number: an active intervention drives the activations \
+                 out of range"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    };
+    let first = logits.as_ref().expect("the prompt was read");
+    finite(first)?;
+    let mut next = sampler.pick(first);
     for (position, step) in (prompt_len..).zip(0..max_new) {
         if request.stop_ids.contains(&next) || shape.stop_ids.contains(&next) {
             finish = FinishReason::Stop;
@@ -182,6 +194,7 @@ pub(crate) fn run(
         generated.push(next);
         storage.push(&output, position)?;
         let row = &output.logits[..vocabulary];
+        finite(row)?;
         let traces = traces(driver, shape, &output, 1, lens_top);
         let event = LensEvent::Token {
             request_id: request.request_id.clone(),

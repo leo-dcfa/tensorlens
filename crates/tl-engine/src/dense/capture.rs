@@ -59,6 +59,10 @@ pub fn capture(
     } else {
         request.layers.clone()
     };
+    let mut seen = std::collections::HashSet::new();
+    if let Some(layer) = layers.iter().find(|layer| !seen.insert(**layer)) {
+        return invalid(format!("layer {layer} is named twice"));
+    }
     if let Some(layer) = layers.iter().find(|layer| **layer as usize >= spec.layers) {
         return invalid(format!(
             "layer {layer} is out of range, the model has {} layers",
