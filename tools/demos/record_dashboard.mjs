@@ -96,6 +96,19 @@ class Recording {
     this.frames = [];
     this.folder = mkdtempSync(join(tmpdir(), `tl-${name}-`));
     this.running = false;
+    this.skipped = 0;
+  }
+
+  /** Stop taking frames, for a wait nobody wants to watch; `resume` goes on as if no time had passed. */
+  async pause() {
+    this.running = false;
+    await this.loop;
+    this.pausedAt = Date.now();
+  }
+
+  resume() {
+    this.skipped += Date.now() - this.pausedAt;
+    this.start();
   }
 
   /** Record the page from the top of `first` to the bottom of `last` (CSS selectors). */
@@ -134,7 +147,7 @@ class Recording {
         });
         const file = join(this.folder, `${String(this.frames.length).padStart(5, '0')}.png`);
         writeFileSync(file, Buffer.from(shot.data, 'base64'));
-        this.frames.push({ file, at: began });
+        this.frames.push({ file, at: began - this.skipped });
         await sleep(Math.max(0, 100 - (Date.now() - began)));
       }
     })();
@@ -143,7 +156,7 @@ class Recording {
   async finish(width) {
     this.running = false;
     await this.loop;
-    const end = Date.now();
+    const end = Date.now() - this.skipped;
     let list = '';
     this.frames.forEach((frame, index) => {
       const until = index + 1 < this.frames.length ? this.frames[index + 1].at : end;
@@ -374,6 +387,84 @@ scenes.views = async (browser) => {
   await browser.run(set('neuron-order', 'strength'));
   await sleep(3000);
   await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
+  await recording.finish(1000);
+};
+
+// The two Pythia recordings need the engine serving pythia-1.4b (CPU): `--model pythia-1.4b`.
+
+/** Pin the cell of `position` and `visit`, as a click on the grid does. */
+const pin = (browser, position, visit) => browser.run(`window.tensorlens.selectCell(${position}, ${visit})`);
+
+// A small research model: the lens through its 24 layers, and what it finally says.
+scenes['pythia-lens'] = async (browser) => {
+  await open(browser);
+  await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
+  await browser.run(`document.getElementById('flow-wrap').style.minHeight = '470px'`);
+  await browser.run(hide('#stream-panel', true));
+  await browser.run(hide('#neuron-panel', true));
+  await browser.run(hide('#attention-panel', true));
+  await browser.run(hide('#patch-panel', true));
+  await browser.run(hide('main > .stack > section.panel:not(:first-child)', true));
+  await browser.run(set('max-tokens', '8'));
+  await browser.run(set('colour-mode', 'agreement'));
+  await browser.run(set('prompt', ''));
+  const recording = new Recording(browser, 'pythia-lens');
+  await recording.region('.panel', '#flow-wrap', 620);
+  await recording.caption('Pythia-1.4b on the CPU. It has no chat format: it continues the text.');
+  recording.start();
+  await sleep(500);
+  await typeInto(browser, 'prompt', 'The capital of France is');
+  await sleep(400);
+  await generate(browser);
+  await sleep(1500);
+  await recording.caption('Pin " is" at layer 12: read this early, the state says nothing about Paris yet.');
+  await pin(browser, 4, 12);
+  await sleep(3200);
+  await recording.caption('Layer 18: " Paris" leads the lens. The output choices below it never change: they are what the model says.');
+  await pin(browser, 4, 18);
+  await sleep(3800);
+  await recording.caption('Layer 23, the last: the lens has lost " Paris" again, and the last layer brings it back.');
+  await pin(browser, 4, 23);
+  await sleep(4200);
+  await recording.finish(1000);
+};
+
+// Attention patterns and a patching sweep: where the model looks, and which activations carry the answer.
+scenes.circuits = async (browser) => {
+  await open(browser);
+  await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
+  await browser.run(`document.getElementById('flow-wrap').style.minHeight = ''`);
+  await browser.run(set('max-tokens', '1'));
+  await browser.run(set('prompt', 'The capital of France is'));
+  await generate(browser);
+  await pin(browser, 4, 15);
+  await sleep(1200);
+  await browser.run(hide('main > section.panel:nth-of-type(2)', true));
+  await browser.run(hide('#stream-panel', true));
+  await browser.run(hide('#neuron-panel', true));
+  await browser.run(hide('main > .grid-2', true));
+  // The whole grid in the frame: 24 layers are taller than the panel's own scrolling box.
+  await browser.run(`document.getElementById('patch-wrap').style.maxHeight = 'none'`);
+  const recording = new Recording(browser, 'circuits');
+  await recording.region('#attention-panel', '#patch-panel', 670);
+  await recording.caption('Attention: what " is" read in layer 15, head by head. Head 7 reads " France".');
+  recording.start();
+  await sleep(4000);
+  await recording.caption('Patching: put one activation of "…France is" into "…Italy is". Does the answer follow?');
+  await sleep(1200);
+  await browser.run(submit('patch-form'));
+  await sleep(1500);
+  await recording.pause();
+  for (let waited = 0; waited < 300000; waited += 250) {
+    if (await browser.run(`!document.getElementById('patch-wrap').hidden`)) break;
+    await sleep(250);
+  }
+  await recording.caption('40 seconds later (cut): the country sits on its own token until layer 15, then moves to the last one.');
+  recording.resume();
+  await sleep(5200);
+  await recording.caption('By head: one head, 7 in layer 15, closes 44% of the gap between " Rome" and " Paris".');
+  await browser.run(set('patch-site', 'head'));
+  await sleep(5200);
   await recording.finish(1000);
 };
 

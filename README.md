@@ -14,7 +14,28 @@ stream, run the loop fewer times) without restarting anything.
 
 ## See it
 
-All five recordings are the real engine serving Inkling 2 Mini on one RTX 5090, at real speed.
+### A small research model on a laptop
+
+Both recordings are the real engine serving Pythia-1.4b on a CPU (`--model pythia-1.4b`), at real speed apart
+from one cut that the caption names.
+
+**The lens, and what the model finally says.** Pin a token at a layer: the lens candidates are the state
+entering that layer, read early; the output choices under them are what the model says after its last layer.
+Here " Paris" appears in the lens at layer 16, is buried again by layers 21 and 22, and is brought back by the
+last layer.
+
+![the lens on Pythia](docs/pythia-lens.gif)
+
+**Where it looks, and which activations carry the answer.** The attention panel shows what one token read,
+head by head. The patching panel takes one activation from "The capital of France is", puts it into "The
+capital of Italy is", and measures how far the answer moves from " Rome" to " Paris": the country stays on its
+own token until layer 15, and one head, 7 in layer 15, carries 44% of it to the last token.
+
+![attention and patching](docs/circuits.gif)
+
+### A larger model on a GPU
+
+These five recordings are the real engine serving Inkling 2 Mini on one RTX 5090, at real speed.
 
 **Watch tokens go through the model.** Columns are tokens, rows are the 48 layer visits. Colour is the logit
 lens: how much the model, stopped at that visit, already agrees with what it finally said. The answer shows up
