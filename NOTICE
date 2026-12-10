@@ -9,3 +9,9 @@ Apache-2.0 implementations of the same model as references; no code from either 
 
 Inkling 2 Mini is a model by Thinking Machines (https://huggingface.co/thinkingmachines/Inkling-2-Mini,
 Apache-2.0). Its weights are not part of this repository.
+
+Pythia is a family of models by EleutherAI (https://github.com/EleutherAI/pythia, Apache-2.0) and GPT-2 a
+model by OpenAI (https://huggingface.co/openai-community/gpt2, MIT). Their forward pass here is checked
+against Hugging Face transformers (tests/fixtures, tools/make_dense_oracle.py). The sparse autoencoders the
+`--sae` option fetches are Joseph Bloom's (https://huggingface.co/jbloom/GPT2-Small-SAEs-Reformatted, MIT).
+None of these weights are part of this repository.

@@ -533,6 +533,20 @@
   function onLensEvent(event) {
     if (!event || !event.type) return;
     if (event.type === 'request_start') {
+      state.truncated = false;
+      if (!state.generating) {
+        // A run this page did not start (steering from a prompt set, the API, another tab): the engine
+        // now holds that run, so every panel shows it, and the answer box says whose text it is not.
+        const id = String(event.request_id || '');
+        state.answer = '';
+        renderAnswer();
+        state.foreign = id.indexOf('steer-') === 0
+          ? 'the panels now show the ' + (id.indexOf('steer-steered') === 0 ? 'steered' : 'unsteered') +
+            ' run of the prompt set panel'
+          : 'the panels now show a request sent from outside this page';
+      } else {
+        state.foreign = null;
+      }
       state.columns = [];
       state.max = { resid: 1, attn: 1, mlp: 1 };
       state.expertCounts = new Map();
@@ -547,6 +561,7 @@
     }
     if (event.type === 'token') {
       const position = event.position;
+      if (position >= MAX_COLUMNS) state.truncated = true;
       if (position < 0 || position >= MAX_COLUMNS) return;
       let column = state.columns[position];
       if (!column) {
@@ -566,12 +581,16 @@
     }
     if (event.type === 'request_end') {
       notifyViews('done');
+      // A pin that survived the request now points at another token.
+      renderCellDetail();
       setStatus(
         event.generated_tokens +
-          ' tokens in ' +
+          (event.generated_tokens === 1 ? ' token in ' : ' tokens in ') +
           fmt(event.generation_seconds) +
           's · ' +
-          event.finish_reason
+          event.finish_reason +
+          (state.truncated ? ' · the views show the first ' + MAX_COLUMNS + ' tokens only' : '') +
+          (state.foreign ? ' · ' + state.foreign : '')
       );
     }
   }
@@ -736,9 +755,8 @@
       if (!known && wanted.length < LENS_COLOURS.length) wanted.push(candidate.token);
     };
     // The token the model ends on always gets a line; the rest go to this cell's strongest candidates.
-    const last = traceAt(selected.position, count - 1);
     (trace.lens || []).slice(0, LENS_COLOURS.length - 1).forEach(want);
-    want(last && last.lens ? last.lens[0] : null);
+    want(column.next && column.next.length ? column.next[0] : null);
     (trace.lens || []).forEach(want);
     if (!wanted.length || count < 2) return;
 
@@ -859,7 +877,7 @@
     if (!selected) {
       dom.cellTitle.textContent = 'nothing pinned';
       dom.cellDetail.append(
-        node('p', 'muted', 'Click a cell in the token flow to see the lens, the routed experts and the activation.')
+        node('p', 'muted', 'Click a cell in the token flow to see the lens, the output choices and the activation.')
       );
       return;
     }
@@ -917,7 +935,7 @@
     dom.cellDetail.append(said);
     lensChart(selected, column, trace);
 
-    dom.cellDetail.append(node('h3', null, 'routed experts'));
+    if (state.info && state.info.num_experts) dom.cellDetail.append(node('h3', null, 'routed experts'));
     const experts = node('div', 'bars');
     // Routing weights are the model's own and need not sum to 1: the bars show each expert's share.
     const routed = (trace.experts || []).reduce(function (sum, hit) {
@@ -1148,7 +1166,11 @@
   }
 
   function addIntervention(value) {
-    return postJson('/lens/interventions', value).then(loadInterventions);
+    return postJson('/lens/interventions', value).then(function () {
+      // An earlier refusal is no longer the news.
+      if (!state.generating) setStatus('');
+      return loadInterventions();
+    });
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1392,7 +1414,8 @@
         option.value = String(layer);
         select.append(option);
       }
-      select.value = '6';
+      // A layer in the middle: every model has one.
+      select.value = String(Math.floor(count / 2));
     }
   }
 
@@ -1518,6 +1541,13 @@
             site: site,
             direction: { token: data.tokens[0].id },
             scale: scale,
+          }).then(function () {
+            if (data.tokens.length > 1) {
+              setStatus(
+                JSON.stringify(text) + ' is ' + data.tokens.length + ' tokens: steering towards the first, ' +
+                  JSON.stringify(data.tokens[0].text)
+              );
+            }
           });
         })
         .catch(function (error) {
@@ -1538,6 +1568,8 @@
     window.addEventListener('resize', function () {
       ensureCanvas(true);
       scheduleDraw();
+      // The chart in the cell detail is drawn to the width it found.
+      if (state.selected) renderCellDetail();
     });
   }
 
@@ -1588,6 +1620,7 @@
 
   async function switchModel() {
     const wanted = dom.modelSelect.value;
+    state.switching = true;
     dom.modelSelect.disabled = true;
     dom.generate.disabled = true;
     dom.status.classList.add('busy');
@@ -1601,6 +1634,7 @@
     } catch (error) {
       dom.status.classList.remove('busy');
       setStatus('cannot switch to ' + wanted + ': ' + error.message);
+      state.switching = false;
       dom.modelSelect.disabled = false;
       dom.generate.disabled = false;
       loadModels();
@@ -1683,6 +1717,25 @@ renderModelName();
     drawExperts();
     await Promise.allSettled([loadInterventions(), loadKernels(), loadTensors()]);
     connect();
+    if (state.info && !dom.status.textContent) {
+      setStatus('press Generate to watch the prompt go through the model');
+    }
+    watchModel();
+  }
+
+  /// Another tab or a client can choose another model: everything on this page would then be about a
+  /// model that is no longer serving. Notice, and start again on the new one.
+  function watchModel() {
+    if (!state.info || !window.setInterval) return;
+    window.setInterval(function () {
+      if (state.generating || state.switching) return;
+      apiJson('/lens/info').then(
+        function (info) {
+          if (info.name !== state.info.name) window.location.reload();
+        },
+        function () {}
+      );
+    }, 4000);
   }
 
   // A handle for web/selfcheck.mjs, which loads this file in a fake DOM. The page itself never needs it.

@@ -142,8 +142,7 @@
     const text = document.createElement('span');
     const show = function () {
       text.textContent = label + ' · ' + Math.round((Date.now() - started) / 1000) + ' s' +
-        (queued > 0 ? ' · the engine runs one job at a time and ' + queued +
-          (queued === 1 ? ' is' : ' are') + ' waiting' : '');
+        (queued > 0 ? ' · ' + queued + ' in the queue (the engine runs one job at a time)' : '');
     };
     const stop = function () {
       if (over) return;
@@ -637,6 +636,11 @@
       (patch.wrong ? ' − logit(“' + app.displayToken(patch.wrong) + '”)' : '');
     let text = name + ': ' + app.fmt(patch.target_metric) + ' on the target, ' + app.fmt(patch.source_metric) +
       ' on the source. ';
+    if (Math.abs(patch.source_metric - patch.target_metric) < 1e-6) {
+      el.patchSummary.textContent = text + 'The two prompts give the same answer, so there is no gap for ' +
+        'a patch to close: make them differ in the one thing you are tracing.';
+      return;
+    }
     const method = el.patchMethod.value;
     text += method === 'difference'
       ? 'A cell is how far the estimate is from the exact sweep, in percent of that gap.'
@@ -692,6 +696,14 @@
           const note = document.createElement('div');
           el.patchSummary.append(note);
           done = busy(note, 'the exact sweep is running, one run per cell', button);
+        }, function (error) {
+          // No estimate (a removed feature has no gradient yet, say): the exact sweep can still run.
+          if (token !== C.patchToken) return;
+          done();
+          el.patchSummary.textContent = 'no estimate: ' + String(error.message || error);
+          const note = document.createElement('div');
+          el.patchSummary.append(note);
+          done = busy(note, 'running the exact sweep, one run per cell', button);
         })
       : Promise.resolve();
     first.then(function () { return ask('exact'); }).then(
@@ -800,7 +812,8 @@
       el.captureSummary.textContent = 'Write at least one prompt.';
       return;
     }
-    const done = busy(el.captureSummary, 'running ' + entries.length + ' prompts', submitOf(el.captureForm));
+    const done = busy(el.captureSummary, 'running ' + entries.length + (entries.length === 1 ? ' prompt' : ' prompts'),
+      submitOf(el.captureForm));
     const body = {
       prompts: entries.map(function (entry) { return entry.text; }),
       site: el.captureSite.value,
@@ -828,6 +841,8 @@
           contrast: reply.contrast || null,
         };
         C.steerPlainFor = null;
+        el.steerPlain.textContent = '';
+        el.steerSteered.textContent = '';
         el.captureLayer.max = String(reply.layers.length - 1);
         el.captureLayer.value = String(reply.layers.length - 1);
         el.captureLayer.disabled = false;
@@ -1060,11 +1075,16 @@
     el.capturePlay.textContent = 'stop';
     el.captureLayer.value = '0';
     drawCapture();
+    drawProbe();
+    describeSteer();
     C.captureTimer = setInterval(function () {
       const next = Number(el.captureLayer.value) + 1;
       if (next > Number(el.captureLayer.max)) return stopCapturePlay();
       el.captureLayer.value = String(next);
       drawCapture();
+      drawProbe();
+      describeSteer();
+      if (next === Number(el.captureLayer.max)) loadProbeScores();
     }, 450);
   });
   el.captureCanvas.addEventListener('mousemove', function (event) {
@@ -1294,6 +1314,15 @@
       });
       let frontier = addSenders(direct, 'out', width);
       drawPath();
+      if (!frontier.length) {
+        // Nothing to draw must still be said: the same prompts twice, most often.
+        const same = Math.abs(direct.source_metric - direct.target_metric) < 1e-6;
+        describePath(null, same
+          ? 'the two prompts give the same answer, so no path carries a difference: make them differ ' +
+            'in the one thing you are tracing'
+          : C.path.found);
+        return;
+      }
       for (let step = 1; step < depth; step += 1) {
         const next = [];
         for (const key of frontier) {

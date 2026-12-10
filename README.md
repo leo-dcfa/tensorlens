@@ -184,8 +184,9 @@ The circuit tools, on Pythia and GPT-2 (checked on pythia-70m and pythia-160m):
   panel traces it as a graph: a column per layer, a dot per head, a line per path, weighted by how much of
   the gap between the prompts it closes; click a head to trace what feeds it. On GPT-2 small with "When Mary
   and John went to the store, John gave a drink to" it draws the published indirect-object circuit: heads
-  9.9, 9.6 and 10.10 write " Mary" to the output and 10.7 writes against it, and 8.10, 8.6, 7.9 and 7.3
-  feed 9.9. A sweep into one receiver takes half a second.
+  9.9 and 9.6 write " Mary" to the output and 10.7 writes against it, and 8.10, 8.6, 7.9 and 7.3
+  feed 9.9. A sweep into one receiver takes half a second. Everything between a sender and its receiver is
+  held at the target run's values, MLPs included: a path is the direct one only.
 - **Sparse autoencoder features.** A dictionary of features for one layer's activation, each standing for
   one thing where a neuron mixes several. `serve --model gpt2 --sae gpt2-res-jb-8` fetches a published one
   (Joseph Bloom's residual-stream autoencoders for GPT-2 small, 24,576 features per layer, layers 0 to 11,
@@ -291,6 +292,13 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 - Attribution patching refuses to run while a feature is scaled or removed; the exact sweep still works.
   Path patching treats a receiver head as a whole (it does not tell its queries, keys and values apart)
   and has heads only as senders.
+- An exact patching sweep or a circuit trace cannot be stopped once it runs, and the engine does one job at
+  a time: a sweep that would take more than about a quarter of an hour is refused. Path patching does not
+  pass a sender's change through interventions on the stream between it and its receiver.
+- A sparse autoencoder in a model's `sae/` folder is trusted to belong to that model. How much of an
+  activation the features rebuild is 1 − the squared error over the squared size of the centred
+  activation at that token, which is not SAELens's explained variance over a batch.
+- `stop` in the OpenAI routes cuts a finished answer and is refused with `stream: true`; `n` must be 1.
 - The recordings above do not show the panels for attribution, prompt sets, probes, steering, features or
   the circuit graph yet.
 - A patching sweep reads at most 256 tokens, and attention weights are kept for the first positions of a long
@@ -327,8 +335,10 @@ every device you trust (a VPN, say), `--host <that address> --without-key` serve
 key: anyone who can reach the port can then run and steer the model, and the dashboard must be opened by that
 address.
 
-`--backend auto|cpu|cuda` picks where the model runs (auto: the GPU when one can be opened). The CPU backend
-needs about 45 GB of RAM. The CUDA backend needs about 20 GB of GPU memory, 8 GB of RAM, an NVIDIA driver, and
+Pythia and GPT-2 need nothing but a CPU: `pythia-70m` runs in under 1 GB of RAM, `pythia-1.4b` in about 6 GB.
+
+`--backend auto|cpu|cuda` is for Inkling 2 Mini and picks where it runs (auto: the GPU when one can be
+opened). Its CPU backend needs about 45 GB of RAM. Its CUDA backend needs about 20 GB of GPU memory, 8 GB of RAM, an NVIDIA driver, and
 the CUDA runtime compiler: `libnvrtc.so` and `libnvrtc-builtins.so` from a CUDA 12 or 13 toolkit, on the
 loader path or in the folder named by `TL_CUDA_LIB_DIR`. Nothing CUDA is needed to build.
 

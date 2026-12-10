@@ -6,6 +6,11 @@ speaks its HTTP API and hands back numpy arrays. It needs Python 3.9+ and numpy,
     pip install ./python                  # from the repository root
     tensorlens serve --model /path/to/model      # the engine, in another terminal
 
+The numbers in the examples belong to the model they were run on: the first two blocks to Inkling 2 Mini
+(24 layers visited 48 times, with experts and a loop), the circuits block to `pythia-1.4b` (24 layers, 16
+heads) and GPT-2 small (12 layers, 12 heads). On a smaller model, name layers and visits it has:
+`lens.info` and `lens.visits` say which.
+
 ```python
 import tensorlens
 
@@ -126,8 +131,9 @@ name a *visit*; `lens.visits` lists which layer each visit runs.
 Kernels and weights:
 
 ```python
-lens.kernels()                            # {'matmul_nt': {'active': 'builtin', 'available': [...]}, ...}
+lens.kernels()                            # on a GPU: {'matmul_nt': {'active': 'builtin', 'available': [...]}, ...}
 lens.set_kernel("matmul_nt", "plain")     # compiled and swapped in between two tokens
+lens.set_kernel("matmul", "reference")    # on the CPU there is one slot, with 'blocked' and 'reference'
 lens.tensors(); lens.tensor_stats(name)
 ```
 
