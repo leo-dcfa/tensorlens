@@ -595,6 +595,15 @@ pub trait Engine: Send + Sync {
         ))
     }
 
+    /// Attribution patching: the grids of [`Engine::patch`], estimated to first order from the target
+    /// run's gradient (two forward passes and one backward pass, whatever the number of cells).
+    fn patch_estimate(&self, request: &PatchRequest) -> Result<PatchResult> {
+        let _ = request;
+        Err(EngineError::Unsupported(
+            "this engine does not support attribution patching".to_string(),
+        ))
+    }
+
     /// Run many prompts and keep one activation of each. It leaves the last request as it was.
     fn capture(&self, request: &CaptureRequest) -> Result<Capture> {
         let _ = request;

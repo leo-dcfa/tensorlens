@@ -71,7 +71,7 @@ pub(crate) struct Linear {
 
 impl Linear {
     /// `x * weight^T + bias` for `rows` rows.
-    fn apply(&self, x: &[f32], rows: usize) -> Vec<f32> {
+    pub(crate) fn apply(&self, x: &[f32], rows: usize) -> Vec<f32> {
         let mut out = self.weight.matmul_nt(x, rows);
         for row in out.chunks_exact_mut(self.bias.len()) {
             for (value, bias) in row.iter_mut().zip(&self.bias) {
@@ -255,9 +255,14 @@ impl DenseModel {
     /// With the turned part split into halves `(a, b)`, each pair `(a_i, b_i)` rotates by
     /// `position * frequency_i`.
     fn rotate(frequencies: &[f32], head: &mut [f32], position: usize) {
+        Self::turn(frequencies, head, position as f32);
+    }
+
+    /// [`Self::rotate`] for any multiple of the frequencies: a negative `position` turns back.
+    pub(crate) fn turn(frequencies: &[f32], head: &mut [f32], position: f32) {
         let half = frequencies.len();
         for (pair, frequency) in frequencies.iter().enumerate() {
-            let angle = position as f32 * frequency;
+            let angle = position * frequency;
             let (sin, cos) = angle.sin_cos();
             let (a, b) = (head[pair], head[half + pair]);
             head[pair] = a * cos - b * sin;

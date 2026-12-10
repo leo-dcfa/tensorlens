@@ -55,6 +55,8 @@ result = lens.patching("The capital of France is", "The capital of Italy is", " 
 result.restored("resid_pre")              # [layer, position]: 0 = no effect, 1 = the source's answer is back
 result.restored("head")                   # [layer, head], each head patched at every position
 result.top("head")                        # [(layer, head, restored), ...] strongest first
+fast = lens.patching("The capital of France is", "The capital of Italy is", " Paris", " Rome",
+                     estimate=True)       # attribution patching: the same grids from one backward pass
 
 values = lens.activation(visit=3, position=3)             # from the run just made
 with lens.patch(layer=3, position=3, values=values):      # the same patch, by hand

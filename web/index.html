@@ -142,7 +142,9 @@ This is the direct effect only: a part that matters because a later part reads i
 
 Give two prompts with the same number of tokens that differ in one thing, and the answer each should give. The engine runs the target prompt once per cell, with one activation swapped for the source prompt&#x27;s, and measures how far the answer moves towards the source&#x27;s. Bright cells carry the difference.
 
-The answer and the other answer must each be one token, usually with a leading space.">patching</span></strong>
+The answer and the other answer must each be one token, usually with a leading space.
+
+The exact sweep runs the model once per cell. The estimate (attribution patching) gets every cell at once from the gradient of the metric on the target run: the change in the activation times the slope there. It arrives first; the exact grid replaces it when the sweep is done. Switch between them, or look at their difference, to see where the estimate can be trusted: it is good for small changes and poor where one patch moves the answer a long way.">patching</span></strong>
       <span class="muted">take one activation from the source prompt, put it in the target prompt, see if the answer follows</span>
     </div>
     <form id="patch-form" class="patch-form">
@@ -156,6 +158,13 @@ The answer and the other answer must each be one token, usually with a leading s
           <option value="attn_out">attn_out (what attention wrote)</option>
           <option value="mlp_out">mlp_out (what the MLP wrote)</option>
           <option value="head">heads (one head, every position)</option>
+        </select>
+      </label>
+      <label>method
+        <select id="patch-method">
+          <option value="exact">exact (one run per cell)</option>
+          <option value="estimate">estimate (one backward pass)</option>
+          <option value="difference">estimate − exact</option>
         </select>
       </label>
       <button type="submit" class="primary">Patch</button>

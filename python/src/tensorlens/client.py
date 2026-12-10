@@ -262,7 +262,7 @@ class Client:
 
     def patching(self, source: Union[str, Sequence[int]], target: Union[str, Sequence[int]],
                  answer: Union[str, int], wrong: Union[str, int, None] = None,
-                 sites: Optional[Sequence[str]] = None) -> Patching:
+                 sites: Optional[Sequence[str]] = None, estimate: bool = False) -> Patching:
         """Activation patching between two prompts with the same number of tokens.
 
         The engine runs ``target`` once per cell with one activation replaced by the one ``source`` had in
@@ -272,6 +272,10 @@ class Client:
 
             result = lens.patching("The capital of France is", "The capital of Italy is", " Paris", " Rome")
             result.restored("resid_pre")      # [layer, position], 0 = no effect, 1 = the source's answer
+
+        With ``estimate=True`` the grids are attribution patching instead: every cell to first order from
+        the gradient of the metric on the target run (two forward passes and one backward pass, whatever
+        the number of cells). Fast, good for small effects, poor where one patch moves the answer far.
         """
         body: Dict[str, Any] = {"source": _tokens(source), "target": _tokens(target),
                                 "answer": _token(answer)}
@@ -283,6 +287,8 @@ class Client:
                     raise TensorlensError(
                         f"unknown patch site {site!r}, expected one of {', '.join(PATCH_SITES)}")
             body["sites"] = list(sites)
+        if estimate:
+            body["method"] = "estimate"
         return Patching(self._call("POST", "/lens/patch", body))
 
     def capture(self, prompts: Sequence[Union[str, Sequence[int]]], site: str = "resid_pre",

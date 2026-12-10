@@ -360,12 +360,25 @@ struct PatchBody {
     /// The sites to sweep; all four when absent.
     #[serde(default)]
     sites: Option<Vec<PatchSite>>,
+    /// `exact` (the default): run the model once per cell. `estimate`: attribution patching, every cell
+    /// to first order from one backward pass.
+    #[serde(default)]
+    method: Option<String>,
 }
 
 /// Activation patching between two prompts. It takes its turn in the generation queue.
 pub(crate) async fn patch(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<Value>> {
     let body: PatchBody = serde_json::from_slice(&body)
         .map_err(|error| ApiError::invalid(format!("invalid patch request: {error}")))?;
+    let estimate = match body.method.as_deref() {
+        None | Some("exact") => false,
+        Some("estimate") => true,
+        Some(other) => {
+            return Err(ApiError::invalid(format!(
+                "unknown method {other:?}, expected exact or estimate"
+            )))
+        }
+    };
     let _turn = state.queue().await;
     let engine = state.engine();
     let source = tokens_of(engine.as_ref(), &body.source, "source")?;
@@ -391,10 +404,17 @@ pub(crate) async fn patch(State(state): State<AppState>, body: Bytes) -> ApiResu
             ]
         }),
     };
-    let result = tokio::task::spawn_blocking(move || engine.patch(&request))
-        .await
-        .map_err(|error| ApiError::internal(format!("the patching sweep failed: {error}")))??;
+    let result = tokio::task::spawn_blocking(move || {
+        if estimate {
+            engine.patch_estimate(&request)
+        } else {
+            engine.patch(&request)
+        }
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("the patching sweep failed: {error}")))??;
     Ok(Json(json!({
+        "method": if estimate { "estimate" } else { "exact" },
         "source_tokens": source,
         "target_tokens": target,
         "answer": answer,

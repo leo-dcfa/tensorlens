@@ -17,6 +17,7 @@ use tl_api::{
 use crate::dense::attribute;
 use crate::dense::capture;
 use crate::dense::changes::{self, LayerChange, Sizes};
+use crate::dense::grad;
 use crate::dense::model::{DenseModel, DenseState, Forward};
 use crate::dense::patch;
 use crate::engine::{EngineOptions, MAX_STORED_POSITIONS};
@@ -392,6 +393,7 @@ impl Engine for DenseEngine {
                 "logits",
                 "attribution",
                 "capture",
+                "patch_estimate",
             ]
             .map(str::to_string)
             .to_vec(),
@@ -565,6 +567,10 @@ impl Engine for DenseEngine {
 
     fn patch(&self, request: &PatchRequest) -> Result<PatchResult> {
         patch::sweep(&self.model, request, &self.compiled()?)
+    }
+
+    fn patch_estimate(&self, request: &PatchRequest) -> Result<PatchResult> {
+        grad::estimate(&self.model, request, &self.compiled()?)
     }
 
     fn attribute(&self, request: &AttributeRequest) -> Result<Attribution> {

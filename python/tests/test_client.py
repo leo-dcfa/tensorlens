@@ -297,6 +297,16 @@ class CircuitTest(unittest.TestCase):
         with self.assertRaises(tensorlens.TensorlensError):
             self.lens.contrast_vector(999)
 
+    def test_a_patching_estimate_follows_the_exact_sweep(self):
+        prompts = ("The capital of France is", "The capital of Italy is", " Paris", " Rome")
+        exact = self.lens.patching(*prompts)
+        estimate = self.lens.patching(*prompts, estimate=True)
+        self.assertEqual(estimate.target_metric, exact.target_metric)
+        for site in ("attn_out", "mlp_out", "head"):
+            a, b = exact.restored(site).ravel(), estimate.restored(site).ravel()
+            self.assertEqual(a.shape, b.shape)
+            self.assertGreater(float(np.corrcoef(a, b)[0, 1]), 0.8, site)
+
     def test_an_attribution_adds_up_to_the_logit_difference(self):
         prompt = "The capital of France is"
         result = self.lens.attribution(prompt, " Paris", " Rome")

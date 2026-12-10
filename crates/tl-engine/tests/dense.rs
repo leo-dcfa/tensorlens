@@ -1111,3 +1111,151 @@ fn a_capture_keeps_each_prompts_last_activation() {
         assert!(matches!(engine.capture(&bad), Err(EngineError::Invalid(_))));
     }
 }
+
+/// The estimate's change of the metric per cell is `(source - target) . gradient`. Measure the same slope
+/// by patching the target a little way towards the source and a little way from it.
+fn check_patch_estimate(name: &str, ablate: Option<(u16, u16)>) {
+    let Some(folder) = model_dir(name) else {
+        return;
+    };
+    let engine = DenseEngine::load(&folder, EngineOptions::default()).unwrap();
+    if let Some((layer, head)) = ablate {
+        engine
+            .add_intervention(Intervention::ScaleHead {
+                layer,
+                head,
+                factor: 0.0,
+                passes: PassFilter::All,
+            })
+            .unwrap();
+        engine
+            .add_intervention(Intervention::ScaleSublayer {
+                layer,
+                site: Site::MlpOut,
+                factor: 0.5,
+                passes: PassFilter::All,
+            })
+            .unwrap();
+    }
+    let (source_text, target_text) = ("The capital of France is", "The capital of Italy is");
+    let source = ids_of(&engine, source_text);
+    let target = ids_of(&engine, target_text);
+    let paris = ids_of(&engine, " Paris")[0];
+    let rome = ids_of(&engine, " Rome")[0];
+    let positions = source.len();
+    let last = positions as u32 - 1;
+    let request = PatchRequest {
+        source,
+        target,
+        answer: paris,
+        wrong: Some(rome),
+        sites: vec![
+            PatchSite::ResidPre,
+            PatchSite::AttnOut,
+            PatchSite::MlpOut,
+            PatchSite::Head,
+        ],
+    };
+    let estimate = engine.patch_estimate(&request).unwrap();
+    let exact = engine.patch(&request).unwrap();
+    assert_eq!(estimate.source_metric, exact.source_metric);
+    assert_eq!(estimate.target_metric, exact.target_metric);
+    let layers = estimate.grids[0].rows as usize;
+    let heads = estimate.grids[3].columns as usize;
+    let base = estimate.target_metric;
+
+    let metric_of = |prompt: &str| {
+        run(&engine, prompt, 1);
+        let logits = engine.read_logits(last, &[paris, rome]).unwrap();
+        logits[0] - logits[1]
+    };
+    let step = 0.05f32;
+    let mut largest = 0.0f32;
+    let mut worst = 0.0f32;
+    for (grid, site) in estimate
+        .grids
+        .iter()
+        .zip([Site::ResidPre, Site::AttnOut, Site::MlpOut])
+    {
+        // Every layer of a small model, every other one of a larger.
+        for layer in (0..layers).step_by(layers.div_ceil(6)) {
+            // The token that differs and the token that is read.
+            for position in [3usize, positions - 1] {
+                let read = |prompt: &str| {
+                    run(&engine, prompt, 1);
+                    engine
+                        .read_activation(layer as u16, site, position as u32)
+                        .unwrap()
+                };
+                let (from, to) = (read(source_text), read(target_text));
+                let patched = |amount: f32| {
+                    let id = engine
+                        .add_intervention(Intervention::Patch {
+                            layer: layer as u16,
+                            site,
+                            position: position as u32,
+                            values: from
+                                .iter()
+                                .zip(&to)
+                                .map(|(s, t)| t + amount * (s - t))
+                                .collect(),
+                            passes: PassFilter::All,
+                        })
+                        .unwrap();
+                    let metric = metric_of(target_text);
+                    assert!(engine.remove_intervention(id));
+                    metric
+                };
+                let slope = (patched(step) - patched(-step)) / (2.0 * step);
+                let said = grid.values[layer * positions + position] - base;
+                largest = largest.max(slope.abs());
+                worst = worst.max((slope - said).abs());
+                assert!(
+                    (slope - said).abs() <= 0.03 * slope.abs().max(said.abs()) + 0.02,
+                    "{name} {site:?} layer {layer} position {position}: measured {slope}, estimated {said}"
+                );
+            }
+        }
+    }
+    assert!(largest > 0.5, "{name}: nothing moved the metric");
+    println!("{name}: largest slope {largest}, worst gap {worst}");
+
+    // What the heads of a layer are estimated to move adds up to what its attention is, position by
+    // position: the output projection is linear and its bias is the same in both runs.
+    for layer in 0..layers {
+        let by_head: f32 = (0..heads)
+            .map(|head| estimate.grids[3].values[layer * heads + head] - base)
+            .sum();
+        let by_position: f32 = (0..positions)
+            .map(|position| estimate.grids[1].values[layer * positions + position] - base)
+            .sum();
+        assert!(
+            (by_head - by_position).abs() <= 2e-3 * by_position.abs().max(1.0),
+            "{name} layer {layer}: heads {by_head}, attention {by_position}"
+        );
+    }
+
+    // Where the exact sweep finds a large effect, the estimate has the same sign: check the largest cell
+    // of what attention and the MLP wrote.
+    for index in [1usize, 2] {
+        let (cell, moved) = exact.grids[index]
+            .values
+            .iter()
+            .map(|value| value - base)
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .unwrap();
+        let said = estimate.grids[index].values[cell] - base;
+        assert!(
+            moved * said > 0.0,
+            "{name} grid {index}: the exact sweep moved {moved}, the estimate says {said}"
+        );
+    }
+}
+
+#[test]
+fn an_attribution_patching_estimate_is_the_metrics_slope() {
+    check_patch_estimate("pythia-70m", None);
+    check_patch_estimate("pythia-70m", Some((2, 3)));
+    check_patch_estimate("gpt2", Some((5, 1)));
+}

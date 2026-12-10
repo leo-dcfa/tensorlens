@@ -18,12 +18,16 @@ use crate::request::internal;
 pub const MAX_SWEEP_TOKENS: usize = 256;
 
 /// One recorded run: per layer, each site for every position.
-struct Run {
-    resid: Vec<Vec<f32>>,
-    attn: Vec<Vec<f32>>,
-    mlp: Vec<Vec<f32>>,
-    mix: Vec<Vec<f32>>,
-    metric: f32,
+pub(crate) struct Run {
+    pub resid: Vec<Vec<f32>>,
+    pub attn: Vec<Vec<f32>>,
+    pub mlp: Vec<Vec<f32>>,
+    pub mix: Vec<Vec<f32>>,
+    /// Per layer, the attention weights: position `p` takes `heads * (p + 1)` values.
+    pub weights: Vec<Vec<f32>>,
+    /// The stream leaving the last layer.
+    pub last: Vec<f32>,
+    pub metric: f32,
 }
 
 fn invalid<T>(message: String) -> Result<T> {
@@ -31,15 +35,15 @@ fn invalid<T>(message: String) -> Result<T> {
 }
 
 /// What the sweep measures.
-struct Metric<'a> {
-    model: &'a DenseModel,
-    answer: u32,
-    wrong: Option<u32>,
+pub(crate) struct Metric<'a> {
+    pub model: &'a DenseModel,
+    pub answer: u32,
+    pub wrong: Option<u32>,
 }
 
 impl Metric<'_> {
     /// The metric of a stream leaving the last layer (`rows x hidden`), read at its last position.
-    fn of(&self, x: &[f32]) -> Result<f32> {
+    pub(crate) fn of(&self, x: &[f32]) -> Result<f32> {
         let width = self.model.spec.hidden;
         let hidden = self.model.final_state(&x[x.len() - width..]);
         let mut tokens = vec![self.answer];
@@ -49,7 +53,7 @@ impl Metric<'_> {
     }
 }
 
-fn record(
+pub(crate) fn record(
     model: &DenseModel,
     ids: &[u32],
     base: &[Option<LayerChange>],
@@ -64,21 +68,24 @@ fn record(
         attn.push(visit.attn_out);
         mlp.push(visit.mlp_out);
     }
+    let (mut mix, mut weights) = (Vec::new(), Vec::new());
+    for record in attention {
+        mix.push(record.mix);
+        weights.push(record.weights);
+    }
     Ok(Run {
         resid,
         attn,
         mlp,
-        mix: attention.into_iter().map(|record| record.mix).collect(),
+        mix,
+        weights,
         metric: metric.of(&x)?,
+        last: x,
     })
 }
 
-/// Run the sweep. `base` is the active interventions, compiled: they apply to every run.
-pub fn sweep(
-    model: &DenseModel,
-    request: &PatchRequest,
-    base: &[Option<LayerChange>],
-) -> Result<PatchResult> {
+/// Refuse a request the sweep cannot run.
+pub(crate) fn check(model: &DenseModel, request: &PatchRequest) -> Result<()> {
     let spec = &model.spec;
     let rows = request.source.len();
     if rows == 0 {
@@ -113,6 +120,18 @@ pub fn sweep(
     if request.sites.is_empty() {
         return invalid("name at least one site to patch".to_string());
     }
+    Ok(())
+}
+
+/// Run the sweep. `base` is the active interventions, compiled: they apply to every run.
+pub fn sweep(
+    model: &DenseModel,
+    request: &PatchRequest,
+    base: &[Option<LayerChange>],
+) -> Result<PatchResult> {
+    check(model, request)?;
+    let spec = &model.spec;
+    let rows = request.source.len();
     let metric = Metric {
         model,
         answer: request.answer,

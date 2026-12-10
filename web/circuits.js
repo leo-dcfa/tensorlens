@@ -51,6 +51,7 @@
     patchAnswer: document.getElementById('patch-answer'),
     patchWrong: document.getElementById('patch-wrong'),
     patchSite: document.getElementById('patch-site'),
+    patchMethod: document.getElementById('patch-method'),
     patchSummary: document.getElementById('patch-summary'),
     patchWrap: document.getElementById('patch-wrap'),
     patchCanvas: document.getElementById('patch-canvas'),
@@ -62,8 +63,12 @@
     attention: null,
     /// Counts requests, so a slow answer for an old pin is dropped.
     attentionToken: 0,
-    /// The last sweep, as the server answered it.
+    /// The last sweep, as the server answered it, and its gradient estimate. `patch` is whichever of the
+    /// two holds the tokens and the baselines: the exact one once it is there.
     patch: null,
+    patchExact: null,
+    patchEstimate: null,
+    patchToken: 0,
     /// The last prompt set: {layers, points, explained, site, entries: [{label, text}], labels}.
     capture: null,
     captureTimer: null,
@@ -447,10 +452,50 @@
   // Patching: run the target prompt once per cell with one activation taken from the source prompt
   // -------------------------------------------------------------------------------------------
 
+  function gridOf(reply) {
+    const site = el.patchSite.value;
+    return (reply && reply.grids.find(function (grid) { return grid.site === site; })) || null;
+  }
+
+  /// The grid on screen: the exact sweep, its estimate, or how far the estimate is from the sweep (as a
+  /// grid whose values are that far from the target's metric, so it draws on the same scale).
   function patchGrid() {
     if (!C.patch) return null;
-    const site = el.patchSite.value;
-    return C.patch.grids.find(function (grid) { return grid.site === site; }) || null;
+    const exact = gridOf(C.patchExact);
+    const estimate = gridOf(C.patchEstimate);
+    const method = el.patchMethod.value;
+    if (method === 'estimate') return estimate;
+    if (method === 'exact') return exact;
+    if (!exact || !estimate) return null;
+    return {
+      site: exact.site,
+      rows: exact.rows,
+      columns: exact.columns,
+      values: exact.values.map(function (value, index) {
+        return C.patch.target_metric + estimate.values[index] - value;
+      }),
+    };
+  }
+
+  /// How well the estimate follows the exact sweep over the cells of the site shown: 1 is perfectly.
+  function patchAgreement() {
+    const exact = gridOf(C.patchExact);
+    const estimate = gridOf(C.patchEstimate);
+    if (!exact || !estimate) return null;
+    const mean = function (values) {
+      return values.reduce(function (total, value) { return total + value; }, 0) / values.length;
+    };
+    const a = mean(exact.values);
+    const b = mean(estimate.values);
+    let both = 0;
+    let left = 0;
+    let right = 0;
+    exact.values.forEach(function (value, index) {
+      both += (value - a) * (estimate.values[index] - b);
+      left += (value - a) * (value - a);
+      right += (estimate.values[index] - b) * (estimate.values[index] - b);
+    });
+    return left > 0 && right > 0 ? both / Math.sqrt(left * right) : null;
   }
 
   /// 0 for a patch that changes nothing, 1 for one that brings the source's answer back in full.
@@ -522,10 +567,29 @@
 
   function describeMetric() {
     const patch = C.patch;
+    if (!patch) return;
     const name = 'logit(“' + app.displayToken(patch.answer) + '”)' +
       (patch.wrong ? ' − logit(“' + app.displayToken(patch.wrong) + '”)' : '');
-    return name + ': ' + app.fmt(patch.target_metric) + ' on the target, ' + app.fmt(patch.source_metric) +
-      ' on the source. A cell is how much of that gap one patch closes, in percent.';
+    let text = name + ': ' + app.fmt(patch.target_metric) + ' on the target, ' + app.fmt(patch.source_metric) +
+      ' on the source. ';
+    const method = el.patchMethod.value;
+    text += method === 'difference'
+      ? 'A cell is how far the estimate is from the exact sweep, in percent of that gap.'
+      : 'A cell is how much of that gap one patch closes, in percent' +
+        (method === 'estimate' ? ', estimated from the gradient.' : '.');
+    const agreement = patchAgreement();
+    if (agreement !== null) {
+      text += ' On this site the estimate follows the exact sweep with a correlation of ' +
+        agreement.toFixed(2) + '.';
+    } else if (C.patchEstimate && !C.patchExact) {
+      text += ' The exact sweep is still running.';
+    }
+    el.patchSummary.textContent = text;
+  }
+
+  function showPatch() {
+    describeMetric();
+    drawPatch();
   }
 
   el.patchForm.addEventListener('submit', function (event) {
@@ -536,21 +600,41 @@
       answer: el.patchAnswer.value,
     };
     if (el.patchWrong.value) body.wrong = el.patchWrong.value;
+    const token = (C.patchToken += 1);
+    const ask = function (method) {
+      const request = Object.assign({ method: method }, body);
+      return app.apiJson('/lens/patch', { method: 'POST', body: JSON.stringify(request) });
+    };
+    const failed = function (error) {
+      if (token !== C.patchToken) return;
+      C.patch = C.patchExact = C.patchEstimate = null;
+      el.patchSummary.textContent = String(error.message || error);
+      drawPatch();
+    };
+    C.patch = C.patchExact = C.patchEstimate = null;
     el.patchSummary.textContent = 'patching…';
-    app.apiJson('/lens/patch', { method: 'POST', body: JSON.stringify(body) }).then(
+    drawPatch();
+    // The estimate takes a moment and the sweep much longer, so show the estimate while waiting.
+    const first = has('patch_estimate')
+      ? ask('estimate').then(function (reply) {
+          if (token !== C.patchToken) return;
+          C.patch = C.patchEstimate = reply;
+          el.patchMethod.value = 'estimate';
+          showPatch();
+        })
+      : Promise.resolve();
+    first.then(function () { return ask('exact'); }).then(
       function (reply) {
-        C.patch = reply;
-        el.patchSummary.textContent = describeMetric();
-        drawPatch();
+        if (token !== C.patchToken) return;
+        C.patch = C.patchExact = reply;
+        el.patchMethod.value = 'exact';
+        showPatch();
       },
-      function (error) {
-        C.patch = null;
-        el.patchSummary.textContent = String(error.message || error);
-        drawPatch();
-      }
+      failed
     );
   });
-  el.patchSite.addEventListener('change', drawPatch);
+  el.patchMethod.addEventListener('change', showPatch);
+  el.patchSite.addEventListener('change', showPatch);
   el.patchCanvas.addEventListener('mousemove', function (event) {
     const grid = patchGrid();
     const hit = grid && cellAt(el.patchCanvas, C.geomP, grid.rows, grid.columns, event);
@@ -560,8 +644,11 @@
       ? 'head ' + hit.column + ' of layer ' + hit.row + ', at every position'
       : grid.site + ' of layer ' + hit.row + ' at “' + app.displayToken(C.patch.target_tokens[hit.column]) +
         '” (position ' + hit.column + ')';
-    showTip(event, 'patched: ' + where + '\nthe metric becomes ' + app.fmt(value) + ' (' +
-      (restored(value) * 100).toFixed(0) + '% of the way to the source)');
+    const method = el.patchMethod.value;
+    showTip(event, 'patched: ' + where + '\n' + (method === 'difference'
+      ? 'the estimate is ' + signed(value - C.patch.target_metric) + ' from the exact sweep'
+      : 'the metric becomes ' + app.fmt(value) + (method === 'estimate' ? ', estimated' : '') + ' (' +
+        (restored(value) * 100).toFixed(0) + '% of the way to the source)'));
   });
   el.patchCanvas.addEventListener('mouseleave', hideTip);
 

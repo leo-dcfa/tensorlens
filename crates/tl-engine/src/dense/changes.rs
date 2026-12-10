@@ -58,6 +58,25 @@ impl Op {
         }
     }
 
+    /// Carry a gradient back through this operation: `grad` arrives as the gradient with respect to what
+    /// the operation produced and leaves as the gradient with respect to what it read.
+    fn pull_back(&self, grad: &mut [f32], rows: usize, width: usize, offset: usize) {
+        match self {
+            Op::Scale { .. } => self.apply(grad, rows, width, offset),
+            Op::Add(_) => {}
+            Op::Set {
+                position,
+                start,
+                values,
+            } => {
+                if (offset..offset + rows).contains(position) {
+                    let row = (position - offset) * width + start;
+                    grad[row..row + values.len()].fill(0.0);
+                }
+            }
+        }
+    }
+
     /// Whether this operation can change a number.
     fn changes_something(&self) -> bool {
         match self {
@@ -84,6 +103,13 @@ pub struct LayerChange {
 fn apply(ops: &[Op], values: &mut [f32], rows: usize, width: usize, offset: usize) {
     for op in ops {
         op.apply(values, rows, width, offset);
+    }
+}
+
+/// Carry a gradient back through `ops`, last operation first.
+pub fn pull_back(ops: &[Op], grad: &mut [f32], rows: usize, width: usize) {
+    for op in ops.iter().rev() {
+        op.pull_back(grad, rows, width, 0);
     }
 }
 
