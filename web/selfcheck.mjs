@@ -439,12 +439,124 @@ async function checkKeyHandling() {
   check(none.api.apiKey === '', 'a key appeared from nowhere');
 }
 
+// ---------------------------------------------------------------------------------------------
+// The pure parts of web/atlas.js and web/model3d.js: they export them before touching the page, so they load
+// here with no document at all.
+// ---------------------------------------------------------------------------------------------
+
+function loadPure(file, handle) {
+  const context = vm.createContext({
+    Math,
+    Number,
+    String,
+    Array,
+    Map,
+    Object,
+    Float32Array,
+    JSON,
+    isFinite,
+    parseInt,
+    document: { getElementById: () => null },
+  });
+  context.window = context;
+  vm.runInContext(readFileSync(join(here, file), 'utf8'), context, { filename: file });
+  return context.window[handle];
+}
+
+function checkParameters() {
+  const atlas = loadPure('atlas.js', 'tensorlensAtlas');
+  check(atlas, 'atlas.js did not export its helpers');
+  if (!atlas) return;
+  const cases = [
+    ['gpt_neox.embed_in.weight', [50304, 512], 'embed', null],
+    ['gpt_neox.layers.3.attention.query_key_value.weight', [1536, 512], 'attention', 3],
+    ['gpt_neox.layers.3.attention.bias', [1, 1, 2048, 2048], 'buffer', 3],
+    ['gpt_neox.layers.3.attention.rotary_emb.inv_freq', [16], 'buffer', 3],
+    ['gpt_neox.layers.3.mlp.dense_h_to_4h.weight', [2048, 512], 'mlp', 3],
+    ['gpt_neox.layers.3.input_layernorm.weight', [512], 'norm', 3],
+    ['gpt_neox.final_layer_norm.weight', [512], 'norm', null],
+    ['embed_out.weight', [50304, 512], 'unembed', null],
+    ['h.11.attn.c_attn.weight', [768, 2304], 'attention', 11],
+    ['h.11.attn.bias', [1, 1, 1024, 1024], 'buffer', 11],
+    ['h.11.mlp.c_fc.weight', [768, 3072], 'mlp', 11],
+    ['h.11.ln_1.weight', [768], 'norm', 11],
+    ['ln_f.weight', [768], 'norm', null],
+    ['wte.weight', [50257, 768], 'embed', null],
+    ['wpe.weight', [1024, 768], 'embed', null],
+    ['model.llm.embed.weight', [1, 1], 'embed', null],
+    ['model.llm.embed_norm.weight', [1], 'norm', null],
+    ['model.llm.layers.7.mlp.experts.w13_weight', [128, 1, 1], 'experts', 7],
+    ['model.llm.layers.7.mlp.experts.w13_weight_scale', [128, 1, 1], 'scale', 7],
+    ['model.llm.layers.7.mlp.gate.weight', [128, 2048], 'router', 7],
+    ['model.llm.unembed.weight', [1, 1], 'unembed', null],
+    ['lm_head.weight', [1, 1], 'unembed', null],
+  ];
+  for (const [name, shape, group, layer] of cases) {
+    check(atlas.groupOf(name, shape) === group, `${name} is grouped as ${atlas.groupOf(name, shape)}, not ${group}`);
+    check(atlas.layerOf(name) === layer, `${name} is in layer ${atlas.layerOf(name)}, not ${layer}`);
+  }
+  check(atlas.elementsOf({ shape: [4, 8], format: 'nvfp4' }) === 64, 'a four-bit tensor should hold two numbers a byte');
+  check(atlas.elementsOf({ shape: [4, 8], format: 'bf16' }) === 32, 'a bf16 tensor holds one number an element');
+  const summary = atlas.summarise(
+    [
+      { name: 'wte.weight', shape: [10, 4], format: 'f32', bytes: 160 },
+      { name: 'model.layers.0.mlp.experts.w13_weight', shape: [8, 4, 4], format: 'bf16', bytes: 256 },
+      { name: 'model.layers.0.mlp.experts.w13_weight_scale', shape: [8, 4], format: 'u8', bytes: 32 },
+      { name: 'model.layers.0.self_attn.q_proj.weight', shape: [4, 4], format: 'bf16', bytes: 32 },
+    ],
+    { num_experts: 8, experts_per_token: 2 }
+  );
+  check(summary.params === 40 + 128 + 16, `the total counts ${summary.params} parameters, not 184`);
+  check(summary.bytes === 480, 'block scales still take bytes');
+  check(summary.active === 40 + 16 + 128 / 4, `active per token is ${summary.active}, not 88`);
+  check(summary.layers.length === 1 && summary.layers[0].params === 144, 'layer 0 holds the experts and attention');
+  check(atlas.count(70412288) === '70.4M' && atlas.count(1.4e9) === '1.40B', 'parameter counts read wrong');
+}
+
+function checkThreeD() {
+  const m3 = loadPure('model3d.js', 'tensorlens3d');
+  check(m3, 'model3d.js did not export its helpers');
+  if (!m3) return;
+  // The point the camera looks at lands in the middle of the view.
+  const target = [0, 2, 0];
+  const eye = m3.orbitEye(target, -0.6, 0.3, 12);
+  const matrix = m3.multiply(m3.perspective(0.66, 2, 0.1, 400), m3.lookAt(eye, target, [0, 1, 0]));
+  const centre = m3.project(matrix, target, 800, 400);
+  check(centre && Math.abs(centre[0] - 400) < 0.01 && Math.abs(centre[1] - 200) < 0.01, `the target projects to ${centre}`);
+  const above = m3.project(matrix, [0, 3, 0], 800, 400);
+  check(above && above[1] < 200, 'up in the world is not up on screen');
+  const behind = m3.project(matrix, [eye[0] * 2, eye[1] * 2, eye[2] * 2], 800, 400);
+  check(behind === null, 'a point behind the camera was drawn');
+  // The model runs left to right. A ray along it from before the token meets the embedding first.
+  const lay = m3.layout(6, 128);
+  check(lay.x(-1) < lay.x(0) && lay.x(5) < lay.x(6) && lay.input < lay.x(-1) && lay.output > lay.x(6), 'the plates are not in order');
+  const along = m3.rayThrough([lay.input - 3, 0.2, 0.01], [lay.x(3), 0, 0], 400, 200, 800, 400);
+  const first = m3.pickPlate(along, lay);
+  check(first && first.index === -1, `looking along the model should meet the embedding first, met ${first && first.index}`);
+  // A look from the side at plate 2 meets plate 2, not its neighbours.
+  const side = m3.rayThrough([lay.x(2) - 1, 0.3, 8], [lay.x(2), 0, 0], 400, 200, 800, 400);
+  const sideHit = m3.pickPlate(side, lay);
+  check(sideHit && sideHit.index === 2, `a look from the side at plate 2 met ${sideHit && sideHit.index}`);
+  // The cursor moves through the plates in order, and stops at the ends.
+  check(Math.abs(lay.at(2) - lay.x(2)) < 1e-9 && lay.at(2.5) > lay.x(2) && lay.at(2.5) < lay.x(3), 'the cursor is not between its plates');
+  check(lay.at(-5) === lay.x(-1) && lay.at(99) === lay.x(6), 'the cursor leaves the model');
+  // Every expert has its own cell, and a cell maps back to its expert.
+  for (const expert of [0, 7, 63, 127]) {
+    const [z, y] = lay.grid.centre(expert);
+    check(lay.grid.at(z, y) === expert, `expert ${expert} does not map back to itself`);
+    check(y < lay.split, `expert ${expert} is in the attention band`);
+  }
+  check(m3.layout(48, 0).gap >= 0.3 && m3.layout(48, 0).grid === null, 'a dense model has no expert grid');
+}
+
 async function main() {
   try {
     await checkGridDraws();
     await checkStreamPayloads();
     await checkChosenToken();
     await checkKeyHandling();
+    checkParameters();
+    checkThreeD();
   } catch (error) {
     failures.push(`the dashboard threw: ${error && error.stack ? error.stack : error}`);
   }

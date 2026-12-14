@@ -434,7 +434,7 @@
       ', attention ' + signed(sum(result.attn)) + ', MLPs ' + signed(sum(result.mlp)) +
       ', constant ' + signed(result.constant) +
       (Math.abs(result.other) > 0.005 ? ', interventions ' + signed(result.other) : '') +
-      '. A cell is what that part pushed directly, in logits: teal towards the answer, orange away.';
+      '. A cell is what that part pushed directly, in logits: teal towards the answer, pink away.';
   }
 
   async function loadAttribution() {
@@ -568,11 +568,11 @@
     return span === 0 ? 0 : (value - C.patch.target_metric) / span;
   }
 
-  /// Teal for a patch that moves the answer towards the source, orange for one that moves it away.
+  /// Teal for a patch that moves the answer towards the source, pink for one that moves it away.
   function patchColour(fraction) {
     const strength = Math.min(1, Math.abs(fraction));
     const lightness = 9 + 46 * Math.pow(strength, 0.7);
-    return 'hsl(' + (fraction >= 0 ? 172 : 16) + ', ' + (30 + 50 * strength).toFixed(0) + '%, ' +
+    return 'hsl(' + (fraction >= 0 ? 174 : 316) + ', ' + (30 + 50 * strength).toFixed(0) + '%, ' +
       lightness.toFixed(0) + '%)';
   }
 
@@ -1169,7 +1169,7 @@
     graph.edges.forEach(function (edge) {
       const from = pathPlace(edge.from);
       const to = pathPlace(edge.to);
-      ctx.strokeStyle = edge.effect >= 0 ? 'rgba(79, 209, 197, 0.75)' : 'rgba(237, 137, 54, 0.75)';
+      ctx.strokeStyle = edge.effect >= 0 ? 'rgba(86, 239, 225, 0.75)' : 'rgba(240, 122, 214, 0.75)';
       ctx.lineWidth = 1 + 6 * Math.abs(edge.effect) / most;
       ctx.beginPath();
       ctx.moveTo(from.x, from.y);

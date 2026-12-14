@@ -216,6 +216,8 @@ async fn dashboard_assets_are_embedded() {
         ("/app.js", "TensorLens dashboard"),
         ("/views.js", "the stream view"),
         ("/circuits.js", "the circuit tools"),
+        ("/model3d.js", "the model in 3D"),
+        ("/atlas.js", "the field guide"),
         ("/logo.svg", "<svg"),
         ("/favicon.ico", "<svg"),
         ("/style.css", ":root"),

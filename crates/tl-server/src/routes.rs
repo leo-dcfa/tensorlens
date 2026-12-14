@@ -23,6 +23,8 @@ const INDEX_HTML: &str = include_str!("../../../web/index.html");
 const APP_JS: &str = include_str!("../../../web/app.js");
 const VIEWS_JS: &str = include_str!("../../../web/views.js");
 const CIRCUITS_JS: &str = include_str!("../../../web/circuits.js");
+const MODEL3D_JS: &str = include_str!("../../../web/model3d.js");
+const ATLAS_JS: &str = include_str!("../../../web/atlas.js");
 const STYLE_CSS: &str = include_str!("../../../web/style.css");
 const LOGO_SVG: &str = include_str!("../../../web/logo.svg");
 
@@ -875,6 +877,14 @@ pub(crate) async fn views_js() -> Response {
 
 pub(crate) async fn circuits_js() -> Response {
     asset("application/javascript; charset=utf-8", CIRCUITS_JS)
+}
+
+pub(crate) async fn model3d_js() -> Response {
+    asset("application/javascript; charset=utf-8", MODEL3D_JS)
+}
+
+pub(crate) async fn atlas_js() -> Response {
+    asset("application/javascript; charset=utf-8", ATLAS_JS)
 }
 
 pub(crate) async fn style_css() -> Response {

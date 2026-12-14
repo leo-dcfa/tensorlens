@@ -9,10 +9,12 @@
   if (!app || !app.apiJson || !document.getElementById('stream-canvas')) return;
 
   const S = app.state;
-  const TEAL = '#5eead4';
-  const VIOLET = '#a78bfa';
-  const AMBER = '#f5c542';
-  const ORANGE = '#f97848';
+  // One meaning each, as in the rest of the dashboard: the stream teal, attention sky, the MLP and its experts
+  // violet; for signed values, teal positive and pink negative.
+  const TEAL = '#56efe1';
+  const SKY = '#6fb8ff';
+  const VIOLET = '#a886ff';
+  const PINK = '#f07ad6';
   const MUTED = '#8792a4';
 
   const el = {
@@ -226,15 +228,15 @@
     // Row names.
     ctx.font = '12px ui-sans-serif, system-ui, sans-serif';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = VIOLET;
+    ctx.fillStyle = SKY;
     ctx.fillText('attention', 10, yAttn);
     ctx.fillStyle = TEAL;
     ctx.fillText('the stream', 10, yStream);
-    ctx.fillStyle = AMBER;
+    ctx.fillStyle = VIOLET;
     ctx.fillText(hasExperts ? 'experts' : 'MLP', 10, yMlp);
 
     // The stream itself.
-    ctx.strokeStyle = 'rgba(94, 234, 212, 0.35)';
+    ctx.strokeStyle = 'rgba(86, 239, 225, 0.35)';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(left - 14, yStream);
@@ -254,8 +256,8 @@
       const down = { x: x, y: yMlp };
       const mid = { x: x + step * 0.5, y: yStream };
       const loops = [
-        [up, VIOLET, attn, (yStream + yAttn) / 2],
-        [down, AMBER, mlp, (yStream + yMlp) / 2],
+        [up, SKY, attn, (yStream + yAttn) / 2],
+        [down, VIOLET, mlp, (yStream + yMlp) / 2],
       ];
       for (const loop of loops) {
         const target = loop[0];
@@ -328,15 +330,15 @@
         ctx.fillStyle = app.ramp(item.agree / 0.9);
         ctx.strokeStyle = TEAL;
       } else if (item.kind === 'attn') {
-        ctx.fillStyle = 'rgba(167, 139, 250, 0.55)';
-        ctx.strokeStyle = VIOLET;
+        ctx.fillStyle = 'rgba(111, 184, 255, 0.5)';
+        ctx.strokeStyle = SKY;
       } else if (item.kind === 'mlp') {
-        ctx.fillStyle = 'rgba(245, 197, 66, 0.5)';
-        ctx.strokeStyle = AMBER;
+        ctx.fillStyle = 'rgba(168, 134, 255, 0.5)';
+        ctx.strokeStyle = VIOLET;
       } else {
         const layer = item.info ? item.info.layer : -1;
         const off = S.ablated.has(layer + ':' + item.hit.expert);
-        ctx.fillStyle = off ? 'transparent' : 'rgba(245, 197, 66, 0.85)';
+        ctx.fillStyle = off ? 'transparent' : 'rgba(168, 134, 255, 0.85)';
         ctx.strokeStyle = off ? '#ef4444' : 'transparent';
       }
       ctx.lineWidth = 1.2;
@@ -556,7 +558,7 @@
     V.neuron.values = values;
     V.neuron.scale = sizes[Math.floor(sizes.length * 0.99)] || 1;
     el.neuronTitle.textContent =
-      title + ' · ' + values.length + ' neurons · circle size is strength, teal positive, orange negative';
+      title + ' · ' + values.length + ' neurons · circle size is strength, teal positive, pink negative';
     renderLayerButton();
     if (el.neuronOrder.value === 'layers') {
       await loadLayers(token);
@@ -609,7 +611,7 @@
       const x = (slot % cols) * cell + cell / 2;
       const y = Math.floor(slot / cols) * cell + cell / 2;
       ctx.globalAlpha = 0.25 + 0.75 * strength;
-      ctx.fillStyle = value >= 0 ? TEAL : ORANGE;
+      ctx.fillStyle = value >= 0 ? TEAL : PINK;
       ctx.beginPath();
       ctx.arc(x, y, Math.max(0.8, (cell / 2 - 0.6) * Math.max(0.14, Math.sqrt(strength))), 0, Math.PI * 2);
       ctx.fill();
@@ -721,7 +723,7 @@
         const strength = Math.min(1, Math.abs(value) / geom.scale);
         const x = geom.gutter + slot * geom.cell + geom.cell / 2;
         ctx.globalAlpha = off ? 0.25 : 0.3 + 0.7 * strength;
-        ctx.fillStyle = value >= 0 ? TEAL : ORANGE;
+        ctx.fillStyle = value >= 0 ? TEAL : PINK;
         ctx.beginPath();
         ctx.arc(x, y, Math.max(1, (geom.cell / 2 - 0.8) * Math.max(0.2, Math.sqrt(strength))), 0, Math.PI * 2);
         ctx.fill();
@@ -906,7 +908,7 @@
     ctx.stroke();
     for (const point of V.seriesPoints) {
       const here = point.visit === selected.visit;
-      ctx.fillStyle = here ? '#ffffff' : point.value >= 0 ? TEAL : ORANGE;
+      ctx.fillStyle = here ? '#ffffff' : point.value >= 0 ? TEAL : PINK;
       ctx.beginPath();
       ctx.arc(point.x, point.y, here ? 5 : 3, 0, Math.PI * 2);
       ctx.fill();

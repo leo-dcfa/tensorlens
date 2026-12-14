@@ -30,7 +30,11 @@ class Browser {
     this.profile = mkdtempSync(join(tmpdir(), 'tl-demo-'));
     this.process = spawn(CHROME, [
       `--remote-debugging-port=${PORT}`, `--user-data-dir=${this.profile}`, '--headless=new',
-      '--hide-scrollbars', '--force-color-profile=srgb', `--window-size=${WIDTH},${HEIGHT}`, 'about:blank',
+      '--hide-scrollbars', '--force-color-profile=srgb', `--window-size=${WIDTH},${HEIGHT}`,
+      // The 3D view needs WebGL: on a Mac the GPU draws it (Metal); elsewhere the browser draws it in software,
+      // which is about ten times slower and gives fewer frames.
+      ...(process.platform === 'darwin' ? ['--use-angle=metal', '--enable-gpu'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
+      'about:blank',
     ], { stdio: 'ignore' });
     let target;
     for (let attempt = 0; attempt < 100 && !target; attempt++) {
@@ -336,15 +340,22 @@ const scenes = {
   },
 };
 
+// The Pythia recordings need the engine serving pythia-1.4b (CPU): `--model pythia-1.4b`.
+
 // The other two views of one request: the stream, then the neurons of one cell and one neuron followed.
 scenes.views = async (browser) => {
   await open(browser);
   await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
-  await browser.run(set('max-tokens', '20'));
-  await browser.run(set('prompt', 'What is the capital of France?'));
-  // The grid has its own recording; without it the stream sits right under the prompt.
+  await browser.run(`document.getElementById('flow-wrap').style.minHeight = ''`);
+  await browser.run(set('max-tokens', '6'));
+  await browser.run(set('prompt', 'The capital of France is'));
+  // The grid and the 3D view have their own recordings; without them the stream sits right under the prompt.
   await browser.run(hide('main > section.panel:nth-of-type(2)', true));
+  await browser.run(hide('#model3d-panel', true));
   await browser.run(hide('#neuron-panel', true));
+  for (const panel of ['#attention-panel', '#features-panel', '#attribution-panel', '#patch-panel', '#path-panel', '#capture-panel']) {
+    await browser.run(hide(panel, true));
+  }
   // Events are made in the page: a real pointer event sent while a frame is being captured can land elsewhere.
   const point = (selector, x, y, click) => browser.run(`(() => {
     const target = document.querySelector(${JSON.stringify(selector)});
@@ -354,35 +365,32 @@ scenes.views = async (browser) => {
     if (${click}) target.dispatchEvent(new MouseEvent('click', at));
   })()`);
   const recording = new Recording(browser, 'views');
-  await recording.region('.panel', '#stream-panel', 700);
-  // The whole grid of layers is taller than the frame: keep it short so the neuron's chart is in view.
-  await browser.run(`document.getElementById('neuron-wrap').style.maxHeight = '330px'`);
-  await recording.caption('The stream: one token flowing through the layers. Attention above, experts below.');
+  await recording.region('.panel', '#stream-panel', 560);
+  await browser.run(`document.getElementById('neuron-wrap').style.maxHeight = '420px'`);
+  await recording.caption('The stream: one token flowing through the 24 layers. Attention above, the MLP below.');
   recording.start();
   await generate(browser);
+  await pin(browser, 4, 23);
   await sleep(3200);
   await recording.caption('Circles grow where a layer writes more. The stream lights up once the answer is decided.');
   const node = (visit) => browser.run(`(() => {
     const canvas = document.getElementById('stream-canvas');
-    const count = window.tensorlens.state.columns.filter(Boolean).pop().visits.length;
+    const count = window.tensorlens.state.columns[4].visits.length;
     const step = Math.max(26, (canvas.parentElement.clientWidth - 124) / count);
     return { x: 96 + (${visit} + 0.5) * step, y: 216 };
   })()`);
-  for (const visit of [44, 30, 17]) {
+  for (const visit of [22, 15, 8]) {
     const at = await node(visit);
     await point('#stream-canvas', at.x, at.y, false);
     await sleep(1500);
   }
-  await recording.caption('The neurons: each column is one neuron, each row a layer visit, for that token.');
+  await recording.caption('The neurons: each column is one neuron, each row a layer, for that token. Teal positive, pink negative.');
   await browser.run(hide('#stream-panel', true));
   await browser.run(hide('#neuron-panel', false));
   await sleep(3200);
-  await recording.caption('Click a neuron to follow it through all 48 visits. It can be ablated, doubled or flipped.');
+  await recording.caption('Click a neuron to follow it through all 24 layers. It can be ablated, doubled or flipped.');
   await point('#neuron-canvas', 215 + 7 * 14 + 7, 18 + 6 * 17 + 10, true);
   await sleep(4200);
-  await recording.caption('Click a layer name to ablate that whole layer.');
-  await point('#neuron-canvas', 60, 18 + 8 * 17 + 10, true);
-  await sleep(2600);
   await recording.caption('Or look at one layer: every dimension of its activation is a circle.');
   await browser.run(set('neuron-order', 'strength'));
   await sleep(3000);
@@ -390,7 +398,76 @@ scenes.views = async (browser) => {
   await recording.finish(1000);
 };
 
-// The two Pythia recordings need the engine serving pythia-1.4b (CPU): `--model pythia-1.4b`.
+// The model in 3D: a token travelling through the layers, a plate pointed at, the camera turned, the inspector.
+scenes.model3d = async (browser) => {
+  await open(browser);
+  await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
+  await browser.run(`document.getElementById('flow-wrap').style.minHeight = ''`);
+  await browser.run(hide('main > section.panel:nth-of-type(2)', true));
+  await browser.run(set('max-tokens', '6'));
+  await browser.run(set('prompt', ''));
+  const recording = new Recording(browser, 'model3d');
+  // Room for the answer and the row of token chips, which only fill in once the tokens arrive.
+  await recording.region('.panel', '#model3d-panel', 100);
+  await recording.caption('Pythia-1.4b in 3D: each token travels left to right, through its embedding and 24 layers to the output head.');
+  recording.start();
+  await sleep(500);
+  await typeInto(browser, 'prompt', 'The capital of France is');
+  await sleep(300);
+  await generate(browser);
+  // Follow " is", the token where the model decides what comes next.
+  await browser.run(`document.querySelectorAll('#m3-tokens .chip')[4].click()`);
+  await recording.caption('A plate lights up as the token reaches it: the more a layer wrote, the more of its dots are lit.');
+  await sleep(2800);
+  // Stop on the output head of " is".
+  await browser.run(`(() => {
+    const scrub = document.getElementById('m3-scrub');
+    const steps = window.tensorlens.state.columns[4].visits.length + 2;
+    scrub.value = String(4 * steps + steps - 1);
+    scrub.dispatchEvent(new Event('input', { bubbles: true }));
+    scrub.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await recording.caption('Under each plate, the lens: what the model would say if it stopped there. At the end, the next token.');
+  await sleep(3800);
+  await recording.caption('Point at a plate: what its attention (top) or MLP (bottom) wrote, and its lens.');
+  const plate = (visit, y) => browser.run(`(() => {
+    const canvas = document.getElementById('m3-canvas');
+    const box = canvas.getBoundingClientRect();
+    const at = window.tensorlens3d.screenPoint(${visit}, ${y}, 0);
+    return { x: box.left + at[0], y: box.top + at[1] };
+  })()`);
+  const pointer = (type, at, buttons) => browser.run(`document.getElementById('m3-canvas').dispatchEvent(new PointerEvent(${JSON.stringify(type)}, {
+    clientX: ${at.x}, clientY: ${at.y}, button: 0, buttons: ${buttons}, pointerId: 7, bubbles: true }))`);
+  await pointer('pointermove', await plate(15, 0.9), 0);
+  await sleep(2600);
+  await pointer('pointermove', await plate(19, -0.7), 0);
+  await sleep(2600);
+  await recording.caption('Drag to turn it, scroll to come closer, double-click a plate to fly to it.');
+  const start = await plate(11, -2.4);
+  await pointer('pointerdown', start, 1);
+  for (let step = 1; step <= 24; step += 1) {
+    await pointer('pointermove', { x: start.x + step * 9, y: start.y - step * 3 }, 1);
+    await sleep(60);
+  }
+  await pointer('pointerup', { x: start.x + 216, y: start.y - 72 }, 0);
+  await sleep(1400);
+  await browser.run(`document.querySelector('[data-m3="reset"]').click()`);
+  await sleep(1600);
+  await recording.caption('The inspector: what each layer wrote for this token, the lens where it is, and the next-token odds.');
+  for (const visit of [8, 15, 21]) {
+    await browser.run(`(() => {
+      const wave = document.getElementById('ins-wave');
+      const box = wave.getBoundingClientRect();
+      const count = window.tensorlens.state.columns[4].visits.length;
+      wave.dispatchEvent(new MouseEvent('click', { clientX: box.left + ((${visit} + 0.5) / count) * box.width, clientY: box.top + 10, bubbles: true }));
+    })()`);
+    await sleep(1700);
+  }
+  await recording.caption('Play on: " Paris" goes through the same way.');
+  await browser.run(`document.getElementById('m3-play').click()`);
+  await sleep(5200);
+  await recording.finish(1200);
+};
 
 /** Pin the cell of `position` and `visit`, as a click on the grid does. */
 const pin = (browser, position, visit) => browser.run(`window.tensorlens.selectCell(${position}, ${visit})`);
@@ -404,6 +481,13 @@ scenes['pythia-lens'] = async (browser) => {
   await browser.run(hide('#neuron-panel', true));
   await browser.run(hide('#attention-panel', true));
   await browser.run(hide('#patch-panel', true));
+  await browser.run(hide('#attribution-panel', true));
+  await browser.run(hide('#model3d-panel', true));
+  await browser.run(hide('#features-panel', true));
+  await browser.run(hide('#path-panel', true));
+  await browser.run(hide('#capture-panel', true));
+  await browser.run(hide('#params-panel', true));
+  await browser.run(hide('main > .grid-2', true));
   await browser.run(hide('main > .stack > section.panel:not(:first-child)', true));
   await browser.run(set('max-tokens', '8'));
   await browser.run(set('colour-mode', 'agreement'));
@@ -443,6 +527,11 @@ scenes.circuits = async (browser) => {
   await browser.run(hide('#stream-panel', true));
   await browser.run(hide('#neuron-panel', true));
   await browser.run(hide('main > .grid-2', true));
+  await browser.run(hide('#model3d-panel', true));
+  await browser.run(hide('#features-panel', true));
+  await browser.run(hide('#attribution-panel', true));
+  await browser.run(hide('#path-panel', true));
+  await browser.run(hide('#capture-panel', true));
   // The whole grid in the frame: 24 layers are taller than the panel's own scrolling box.
   await browser.run(`document.getElementById('patch-wrap').style.maxHeight = 'none'`);
   const recording = new Recording(browser, 'circuits');
@@ -453,13 +542,20 @@ scenes.circuits = async (browser) => {
   await recording.caption('Patching: put one activation of "…France is" into "…Italy is". Does the answer follow?');
   await sleep(1200);
   await browser.run(submit('patch-form'));
-  await sleep(1500);
-  await recording.pause();
-  for (let waited = 0; waited < 300000; waited += 250) {
+  for (let waited = 0; waited < 60000; waited += 250) {
     if (await browser.run(`!document.getElementById('patch-wrap').hidden`)) break;
     await sleep(250);
   }
-  await recording.caption('40 seconds later (cut): the country sits on its own token until layer 15, then moves to the last one.');
+  await recording.caption('First an estimate from one backward pass, on screen while the exact sweep runs.');
+  await sleep(2800);
+  const began = Date.now();
+  await recording.pause();
+  for (let waited = 0; waited < 600000; waited += 250) {
+    if (await browser.run(`document.getElementById('patch-method').value === 'exact'`)) break;
+    await sleep(250);
+  }
+  const seconds = Math.round((Date.now() - began) / 1000 / 5) * 5;
+  await recording.caption(`${seconds} seconds later (cut), exact: the country sits on its own token until layer 15, then moves to the last.`);
   recording.resume();
   await sleep(5200);
   await recording.caption('By head: one head, 7 in layer 15, closes 44% of the gap between " Rome" and " Paris".');

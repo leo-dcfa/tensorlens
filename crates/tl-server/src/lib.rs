@@ -82,6 +82,8 @@ pub fn router(state: AppState) -> Router {
         .route("/app.js", get(routes::app_js))
         .route("/views.js", get(routes::views_js))
         .route("/circuits.js", get(routes::circuits_js))
+        .route("/model3d.js", get(routes::model3d_js))
+        .route("/atlas.js", get(routes::atlas_js))
         .route("/style.css", get(routes::style_css))
         .route("/logo.svg", get(routes::logo_svg))
         .route("/favicon.ico", get(routes::favicon))
@@ -185,6 +187,8 @@ fn is_public(method: &Method, path: &str) -> bool {
                 | "/app.js"
                 | "/views.js"
                 | "/circuits.js"
+                | "/model3d.js"
+                | "/atlas.js"
                 | "/style.css"
                 | "/logo.svg"
                 | "/favicon.ico"

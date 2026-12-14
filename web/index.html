@@ -14,6 +14,12 @@
   <select id="model-select" hidden></select>
   <span id="model-name" class="muted">…</span>
   <span id="conn" class="pill pill-wait">connecting</span>
+  <span id="model-stats" class="model-stats"></span>
+  <span class="grow"></span>
+  <button id="open-guide" class="text-button" type="button" title="Field guide (?)">
+    <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4.5c2.2-.9 4.6-.8 7 .8 2.4-1.6 4.8-1.7 7-.8v11c-2.2-.9-4.6-.8-7 .8-2.4-1.6-4.8-1.7-7-.8zM10 5.3v11"/></svg>
+    Field guide
+  </button>
 </header>
 
 <main>
@@ -32,7 +38,7 @@
     <pre id="answer" class="answer" aria-live="polite"></pre>
   </section>
 
-  <section class="panel">
+  <section class="panel" data-guide="flow">
     <div class="row controls">
       <strong>token flow</strong>
       <label><span class="tip" tabindex="0" data-tip="What the cell colour shows.
@@ -41,16 +47,16 @@
 • mlp norm: how much the MLP or experts wrote (knowledge being recalled).
 • lens agrees: bright where decoding the state at that layer already gives the token the model finally chose. This shows at which layer the answer is decided.
 • intervened: lights the cells your interventions acted on.">colour</span>
-        <select id="colour-mode">
-          <option value="resid">residual norm</option>
-          <option value="attn">attention norm</option>
-          <option value="mlp">mlp norm</option>
-          <option value="agreement">lens agrees with the final answer</option>
-          <option value="intervened">intervened</option>
+        <select id="colour-mode" data-segmented aria-label="colour">
+          <option value="resid" data-short="stream">residual norm</option>
+          <option value="attn" data-short="attention">attention norm</option>
+          <option value="mlp" data-short="MLP">mlp norm</option>
+          <option value="agreement" data-short="lens agrees">lens agrees with the final answer</option>
+          <option value="intervened" data-short="intervened">intervened</option>
         </select>
       </label>
       <label><span class="tip" tabindex="0" data-tip="auto: colours stretch to the largest value in this request, best for seeing the pattern. absolute: a fixed scale, so two runs (before and after an intervention) can be compared by eye.">scale</span>
-        <select id="norm-scale">
+        <select id="norm-scale" data-segmented aria-label="scale">
           <option value="auto">auto</option>
           <option value="fixed">absolute</option>
         </select>
@@ -64,7 +70,89 @@
 
   </section>
 
-  <section class="panel" id="stream-panel">
+  <section class="panel" id="model3d-panel" data-guide="model3d">
+    <div class="row controls">
+      <strong>model in 3D</strong>
+      <span id="m3-title" class="muted"></span>
+      <span class="grow"></span>
+      <label>labels
+        <select id="m3-mode" data-segmented aria-label="labels">
+          <option value="lens">lens</option>
+          <option value="norms">norms</option>
+          <option value="none">none</option>
+        </select>
+      </label>
+    </div>
+    <div class="m3-body">
+      <div id="m3-stage" class="stage3d">
+        <canvas id="m3-canvas" tabindex="0" aria-label="The model in 3D, left to right: the token, its embedding, one plate per layer visit, the output head and the next token. Drag to orbit, scroll to zoom, left and right arrows to step through layers, up and down through tokens, space to play."></canvas>
+        <div id="m3-labels" class="m3-labels" aria-hidden="true"></div>
+        <div id="m3-hover" class="m3-hover" hidden></div>
+        <div class="stage-foot">
+          <div class="instructions">
+            <span>drag to orbit</span><span>right-drag to move along</span><span>scroll to zoom</span><span>click a plate to pin it</span>
+          </div>
+          <div class="camera">
+            <button type="button" class="square" data-m3="follow" aria-pressed="false" title="Follow the token (F)">follow</button>
+            <span class="button-pair"><button type="button" class="square" data-m3="minus" title="Zoom out (-)" aria-label="Zoom out">&minus;</button><button type="button" class="square" data-m3="plus" title="Zoom in (+)" aria-label="Zoom in">+</button></span>
+            <button type="button" class="square" data-m3="reset" title="Whole model (R)">reset</button>
+          </div>
+        </div>
+      </div>
+      <aside id="m3-inspector" class="inspector" aria-label="Token inspector">
+        <h3><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7V4h3M14 4h3v3M17 13v3h-3M6 16H3v-3"/><circle cx="10" cy="10" r="2.6"/></svg>Token inspector</h3>
+        <div class="ins-block">
+          <div class="ins-row"><span class="eyebrow">Current token</span><span id="ins-phase" class="muted"></span></div>
+          <div class="ins-token"><strong id="ins-token">&hellip;</strong><span id="ins-id" class="mono"></span></div>
+        </div>
+        <div class="ins-block">
+          <div class="ins-row"><span>What each layer wrote</span><span id="ins-wave-note" class="mono muted"></span></div>
+          <canvas id="ins-wave" class="wave" title="Click a bar to go to that layer"></canvas>
+          <div class="ins-legend"><span><i class="teal"></i>Attention</span><span><i class="violet"></i>MLP</span><span class="grow"></span><span class="mono" id="ins-at"></span></div>
+        </div>
+        <div class="ins-block">
+          <div class="ins-row"><span id="ins-lens-title">The lens</span></div>
+          <div id="ins-lens" class="chances"></div>
+        </div>
+        <div class="ins-block">
+          <div class="ins-row"><span>Next token probabilities</span></div>
+          <div id="ins-next" class="chances"></div>
+          <p class="ins-note">Gold is the token that came next.</p>
+        </div>
+      </aside>
+    </div>
+    <div class="player">
+      <div class="sequence">
+        <div id="m3-tokens" class="chips tokens-3d" aria-label="Tokens"></div>
+        <span id="m3-count" class="token-total mono"></span>
+      </div>
+      <div class="timeline">
+        <div id="m3-ticks" class="ticks" aria-hidden="true"></div>
+        <input type="range" id="m3-scrub" min="0" max="0" value="0" step="1" aria-label="Move through tokens and layers">
+      </div>
+      <div class="controls-3d">
+        <button type="button" class="square" id="m3-back" title="Previous token" aria-label="Previous token">
+          <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4v12M15 4l-7 6 7 6z"/></svg>
+        </button>
+        <button type="button" class="play" id="m3-play" title="Play (space)" aria-label="Play">
+          <svg class="icon play-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4l10 6-10 6z"/></svg>
+          <svg class="icon pause-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v12M14 4v12"/></svg>
+        </button>
+        <button type="button" class="square" id="m3-next" title="Next token" aria-label="Next token">
+          <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15 4v12M5 4l7 6-7 6z"/></svg>
+        </button>
+        <select id="m3-speed" data-segmented aria-label="speed">
+          <option value="0.5">0.5&times;</option>
+          <option value="1" selected>1&times;</option>
+          <option value="2">2&times;</option>
+        </select>
+        <span class="grow"></span>
+        <span class="now-dot" aria-hidden="true"></span><span id="m3-now" class="now"></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="stream-panel" data-guide="stream">
     <div class="row"><strong>stream</strong><span id="stream-title" class="muted"></span></div>
     <div id="view-stream">
       <div class="view-hint muted">One token on its way through the model, left to right. The middle line is the
@@ -76,7 +164,7 @@
 
   </section>
 
-  <section class="panel" id="neuron-panel">
+  <section class="panel" id="neuron-panel" data-guide="neurons">
     <div id="view-neurons">
       <div class="row controls">
         <strong>neurons</strong>
@@ -88,10 +176,10 @@
           </select>
         </label>
         <label>order
-          <select id="neuron-order">
-            <option value="layers" selected>grouped by layer</option>
-            <option value="strength">one layer, strongest first</option>
-            <option value="index">one layer, by number</option>
+          <select id="neuron-order" data-segmented aria-label="order">
+            <option value="layers" selected data-short="by layer">grouped by layer</option>
+            <option value="strength" data-short="strongest">one layer, strongest first</option>
+            <option value="index" data-short="by number">one layer, by number</option>
           </select>
         </label>
         <button id="neuron-layer-ablate" type="button" hidden></button>
@@ -106,7 +194,7 @@
     </div>
   </section>
 
-  <section class="panel" id="attention-panel" hidden>
+  <section class="panel" id="attention-panel" data-guide="attention" hidden>
     <div class="row">
       <strong><span class="tip" tabindex="0" data-tip="Attention is how information moves between tokens. For the cell pinned in the token flow, each row is one head of that layer and each column an earlier token: bright means the head read from that token.
 
@@ -116,7 +204,7 @@ Click a head&#x27;s name to switch that head off, then Generate again to see wha
     <div class="canvas-wrap small"><canvas id="attention-canvas"></canvas></div>
   </section>
 
-  <section class="panel" id="features-panel" hidden>
+  <section class="panel" id="features-panel" data-guide="features" hidden>
     <div class="row">
       <strong><span class="tip" tabindex="0" data-tip="A sparse autoencoder rewrites one layer&#x27;s activation as a sum of a few features out of many thousands. A single neuron mixes several things; a feature tends to stand for one.
 
@@ -136,11 +224,11 @@ The first token of a text reads poorly: the dictionary was trained on texts that
     </div>
   </section>
 
-  <section class="panel" id="attribution-panel" hidden>
+  <section class="panel" id="attribution-panel" data-guide="attribution" hidden>
     <div class="row">
       <strong><span class="tip" tabindex="0" data-tip="Direct logit attribution splits an answer&#x27;s score into what each part of the model pushed.
 
-For the token pinned in the token flow, every cell is how much one layer&#x27;s attention, one layer&#x27;s MLP or one head raised (teal) or lowered (orange) the answer&#x27;s logit by what it wrote. The numbers add up to the logit.
+For the token pinned in the token flow, every cell is how much one layer&#x27;s attention, one layer&#x27;s MLP or one head raised (teal) or lowered (pink) the answer&#x27;s logit by what it wrote. The numbers add up to the logit.
 
 Leave the answer empty for the model&#x27;s own top choice. Give a second token under minus to split the difference between two answers. Click a head to switch it off.
 
@@ -156,7 +244,7 @@ This is the direct effect only: a part that matters because a later part reads i
     <div id="attribution-wrap" class="canvas-wrap small" hidden><canvas id="attribution-canvas"></canvas></div>
   </section>
 
-  <section class="panel" id="patch-panel" hidden>
+  <section class="panel" id="patch-panel" data-guide="patch" hidden>
     <div class="row">
       <strong><span class="tip" tabindex="0" data-tip="Activation patching finds where the model keeps what differs between two prompts.
 
@@ -193,13 +281,13 @@ The exact sweep runs the model once per cell. The estimate (attribution patching
     <div id="patch-wrap" class="canvas-wrap small" hidden><canvas id="patch-canvas"></canvas></div>
   </section>
 
-  <section class="panel" id="path-panel" hidden>
+  <section class="panel" id="path-panel" data-guide="path" hidden>
     <div class="row">
       <strong><span class="tip" tabindex="0" data-tip="Patching shows which heads matter. Path patching shows how they are wired.
 
 It uses the two prompts and the answer of the patching panel above. First, every head&#x27;s output is swapped for the one it had on the source prompt along its direct path to the output only, with everything else held still: the heads with the largest effect write the answer themselves. Then the same is done along the path into each of those heads, to find the heads that feed them, and so on.
 
-Each column is a layer and each dot a head. A line is a path: teal when it moves the answer towards the source&#x27;s, orange when it moves it away, thicker the more of the gap it closes. Click a head to trace what feeds it.">circuit</span></strong>
+Each column is a layer and each dot a head. A line is a path: teal when it moves the answer towards the source&#x27;s, pink when it moves it away, thicker the more of the gap it closes. Click a head to trace what feeds it.">circuit</span></strong>
       <span class="muted">which heads write the answer, and which heads feed them</span>
     </div>
     <form id="path-form" class="patch-form">
@@ -211,7 +299,7 @@ Each column is a layer and each dot a head. A line is a path: teal when it moves
     <div class="canvas-wrap" id="path-wrap" hidden><canvas id="path-canvas"></canvas></div>
   </section>
 
-  <section class="panel" id="capture-panel" hidden>
+  <section class="panel" id="capture-panel" data-guide="capture" hidden>
     <div class="row">
       <strong><span class="tip" tabindex="0" data-tip="Run a set of prompts and look at where the model puts them.
 
@@ -298,7 +386,7 @@ Keep adds the steering to the active changes, so everything else in the dashboar
   </section>
 
   <div class="stack">
-    <section class="panel">
+    <section class="panel" data-guide="cell">
       <div class="row">
         <strong>cell detail</strong>
         <span id="cell-title" class="muted">nothing selected</span>
@@ -307,7 +395,7 @@ Keep adds the steering to the active changes, so everything else in the dashboar
         <p class="muted">Click a cell in the token flow to see the lens, the output choices and the activation.</p>
       </div>
     </section>
-    <section class="panel">
+    <section class="panel" data-guide="experts">
       <div class="row">
         <strong><span class="tip" tabindex="0" data-tip="Rows are layers, columns are experts. Brighter means more tokens of this request were routed to that expert. Click a cell to switch that expert off (ablate), then Generate again to see what changes. Click it again to bring it back.">experts</span></strong>
       </div>
@@ -318,8 +406,33 @@ Keep adds the steering to the active changes, so everything else in the dashboar
     </section>
   </div>
 
+  <section class="panel" id="params-panel" data-guide="params" hidden>
+    <div class="row controls">
+      <strong>parameters</strong>
+      <span id="params-title" class="muted"></span>
+      <span class="grow"></span>
+      <select id="params-measure" data-segmented aria-label="measure">
+        <option value="params">count</option>
+        <option value="bytes">bytes</option>
+      </select>
+    </div>
+    <div id="params-stats" class="stat-grid"></div>
+    <div class="params-layout">
+      <div class="params-map">
+        <div id="params-bar" class="mass-bar" aria-label="The whole model by part"></div>
+        <div class="axis"><span>by layer</span><span class="muted">height is the layer's size, colour its parts</span></div>
+        <div id="params-layers" class="mass-layers"></div>
+        <div id="params-caption" class="map-caption"></div>
+      </div>
+      <div class="params-side">
+        <div id="params-groups" class="groups"></div>
+        <div id="params-info" class="group-info"></div>
+      </div>
+    </div>
+  </section>
+
   <div class="grid-2">
-    <section class="panel">
+    <section class="panel" data-guide="interventions">
       <div class="row">
         <strong><span class="tip" tabindex="0" data-tip="Changes made to the model while it runs, with no restart. Add one, press Generate again and compare. They stay on until removed; &#x27;clear all&#x27; gives the original model back.
 
@@ -378,7 +491,7 @@ Layer numbers match the row labels of the token flow. Sites: resid_pre is the st
       </div>
     </section>
 
-    <section class="panel">
+    <section class="panel" data-guide="kernels">
       <div class="row"><strong><span class="tip" tabindex="0" data-tip="The compute routines the engine is running, each replaceable while it serves. &#x27;builtin&#x27; is the original. Other entries come from files in the folder the server was started with (--kernel-dir, named slot.variant.cu). Pick one and the next token uses it.">kernels</span></strong></div>
       <div class="scroll tall">
         <table class="table" id="kernel-table">
@@ -397,10 +510,30 @@ Layer numbers match the row labels of the token flow. Sites: resid_pre is the st
   </div>
 </main>
 
+<dialog id="guide" aria-labelledby="guide-title">
+  <div class="dialog-shell">
+    <div class="dialog-top">
+      <div>
+        <span class="eyebrow">TensorLens</span>
+        <h2 id="guide-title">Field guide</h2>
+      </div>
+      <span id="guide-tabs" class="segmented guide-tabs" role="group" aria-label="Guide sections">
+        <button type="button" data-tab="tour">Tour</button>
+        <button type="button" data-tab="panels">Panels</button>
+        <button type="button" data-tab="glossary">Glossary</button>
+      </span>
+      <button type="button" id="close-guide" class="square close" aria-label="Close" title="Close (Esc)">&times;</button>
+    </div>
+    <div id="guide-body" class="dialog-body"></div>
+  </div>
+</dialog>
+
 <div id="tip-box" class="tip-box" hidden></div>
 <div id="view-tip" class="tip-box" hidden></div>
 <script src="/app.js"></script>
 <script src="/views.js"></script>
 <script src="/circuits.js"></script>
+<script src="/model3d.js"></script>
+<script src="/atlas.js"></script>
 </body>
 </html>

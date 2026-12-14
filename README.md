@@ -16,8 +16,17 @@ stream, run the loop fewer times) without restarting anything.
 
 ### A small research model on a laptop
 
-Both recordings are the real engine serving Pythia-1.4b on a CPU (`--model pythia-1.4b`), at real speed apart
-from one cut that the caption names.
+These recordings are the real engine serving Pythia-1.4b on a CPU (the default model of `serve`), at real speed
+apart from one cut that the caption names.
+
+**The model in 3D.** The model laid out left to right as it runs: the token coming in, its embedding, one
+plate of light per layer, the output head and the token that came next. Each plate is a field of dots, attention
+on top and the MLP below, and the more a part wrote for this token the more of its dots are lit; the threads
+between plates are the residual stream. Under each plate is the logit lens. Beside it, the token inspector shows
+what each layer wrote, the lens where the token is, and the next-token probabilities. Play, step, turn it, point
+at a plate, click to pin it everywhere else. Plain WebGL, no library.
+
+![the model in 3D](docs/model3d.gif)
 
 **The lens, and what the model finally says.** Pin a token at a layer: the lens candidates are the state
 entering that layer, read early; the output choices under them are what the model says after its last layer.
@@ -33,9 +42,20 @@ own token until layer 15, and one head, 7 in layer 15, carries 44% of it to the 
 
 ![attention and patching](docs/circuits.gif)
 
+**More than one way to look.** The stream follows one token through the layers as circles the data flows
+through, and the neurons panel shows the strongest neurons of every layer for that token. Click a neuron to
+follow it across all the layers; ablate a neuron or a whole layer with a click.
+
+![the stream and the neurons](docs/views.gif)
+
+**Where the weights are, and what everything means.** The parameters panel splits the model's size between its
+parts and its layers, from the checkpoint's own tensors. The field guide (`?`, or the button at the top) has a
+short tour, a page for every panel and a glossary; every panel heading has an `i` with the same words.
+
 ### A larger model on a GPU
 
-These five recordings are the real engine serving Inkling 2 Mini on one RTX 5090, at real speed.
+These four recordings are the real engine serving Inkling 2 Mini on one RTX 5090, at real speed. The two of
+the dashboard were made before it took the colours of the 3D view.
 
 **Watch tokens go through the model.** Columns are tokens, rows are the 48 layer visits. Colour is the logit
 lens: how much the model, stopped at that visit, already agrees with what it finally said. The answer shows up
@@ -47,12 +67,6 @@ at the end of each loop pass and settles in the last layers.
 times, take it all back. No restart, same weights.
 
 ![interventions](docs/interventions.gif)
-
-**More than one way to look.** Under the grid, the stream follows one token through the layers as circles the
-data flows through, and the neurons panel shows the strongest neurons of every layer for that token. Click a
-neuron to follow it across all the visits; ablate a neuron or a whole layer with a click.
-
-![the stream and the neurons](docs/views.gif)
 
 **Drive it from Python.** Traces and activations come back as numpy arrays ([`python/`](python/README.md)).
 

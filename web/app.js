@@ -360,11 +360,29 @@
     return ramp(value / (state.max[key] || 1));
   }
 
+  // Dark to bright through the model's own colours, as in the 3D view: navy, teal, blue, violet, pink, gold.
+  // Each stop is brighter than the one before, so brighter always means more.
+  const RAMP = [
+    [0, [13, 20, 36]],
+    [0.16, [16, 53, 69]],
+    [0.34, [27, 127, 140]],
+    [0.52, [79, 127, 232]],
+    [0.68, [154, 111, 240]],
+    [0.84, [230, 118, 198]],
+    [1, [255, 212, 138]],
+  ];
+
   function ramp(value) {
-    const v = Math.max(0, Math.min(1, value));
-    const hue = 225 - 210 * v;
-    const lightness = 9 + 52 * Math.pow(v, 0.7);
-    return 'hsl(' + hue.toFixed(0) + ', ' + (45 + 45 * v).toFixed(0) + '%, ' + lightness.toFixed(0) + '%)';
+    const v = Math.max(0, Math.min(1, value || 0));
+    let index = 1;
+    while (index < RAMP.length - 1 && RAMP[index][0] < v) index += 1;
+    const a = RAMP[index - 1];
+    const b = RAMP[index];
+    const t = (v - a[0]) / (b[0] - a[0]);
+    const channel = function (k) {
+      return Math.round(a[1][k] + (b[1][k] - a[1][k]) * t);
+    };
+    return 'rgb(' + channel(0) + ',' + channel(1) + ',' + channel(2) + ')';
   }
 
   function drawColumn(geom, index) {
@@ -577,6 +595,7 @@
       accountExperts(column);
       markDirty(position);
       scheduleExperts();
+      notifyViews('token');
       return;
     }
     if (event.type === 'request_end') {
@@ -1038,12 +1057,7 @@
         let fill = '#12161f';
         if (count > 0) {
           const value = Math.min(1, count / max);
-          fill =
-            'hsl(' +
-            (190 - 160 * value).toFixed(0) +
-            ', 80%, ' +
-            (14 + 45 * Math.pow(value, 0.6)).toFixed(0) +
-            '%)';
+          fill = ramp(0.12 + 0.88 * Math.pow(value, 0.6));
         }
         ctx.fillStyle = fill;
         ctx.fillRect(expert * cellW, layer * cellH, cellW - 1, cellH - 1);
@@ -1624,7 +1638,9 @@
     dom.modelSelect.disabled = true;
     dom.generate.disabled = true;
     dom.status.classList.add('busy');
-    setStatus('switching to ' + wanted + '… (loading can take a while)');
+    // A model that is not downloaded yet is fetched first; the terminal running TensorLens shows how far it is.
+    setStatus('switching to ' + wanted + '… fetching it first if it is not downloaded yet, then loading it. ' +
+      'The terminal running TensorLens shows how far it has got.');
     try {
       const switched = await postJson('/lens/models', { name: wanted });
       if (switched.unloaded && switched.unloaded.length) {
@@ -1649,7 +1665,10 @@
     let shown = null;
     function show(tip) {
       shown = tip;
-      box.textContent = tip.dataset.tip;
+      // A card: the name it explains, then its paragraphs. Lines starting with a bullet stay as lines.
+      box.textContent = '';
+      box.append(node('strong', null, tip.textContent.trim()));
+      for (const block of String(tip.dataset.tip).split(/\n\s*\n/)) box.append(node('p', null, block));
       box.hidden = false;
       const at = tip.getBoundingClientRect();
       const size = box.getBoundingClientRect();
