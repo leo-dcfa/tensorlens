@@ -104,8 +104,8 @@ select it, and the running engine compiles it and uses it from the next token.
 
 **[Pythia](https://github.com/EleutherAI/pythia)** (EleutherAI, Apache-2.0) is the default: the small
 GPT-NeoX models much interpretability work is done on. `tensorlens serve` with no `--model` fetches
-`pythia-70m` (168 MB) on first run; `--model pythia-160m`, `-410m`, `-1b`, `-1.4b`, `-2.8b`, `-6.9b` and
-`-12b` are known too (the CPU holds weights as f32: about 4 bytes of memory per parameter, so 48 GB for the largest). A download
+`pythia-1.4b` (2.9 GB) on first run, and `generate` and `inspect` the much smaller `pythia-70m` (168 MB);
+`--model pythia-70m`, `-160m`, `-410m`, `-1b`, `-2.8b`, `-6.9b` and `-12b` are known too (the CPU holds weights as f32: about 4 bytes of memory per parameter, so 48 GB for the largest). A download
 comes from Hugging Face at a pinned revision, is checked against SHA-256 sums compiled into the binary, and is
 kept in `~/.cache/tensorlens` (or `$TENSORLENS_HOME`). `TENSORLENS_OFFLINE=1` forbids downloading. Pythia has
 no experts, no loop and no chat format: it continues text.
@@ -322,7 +322,8 @@ What is not there yet:
 ## Running
 
     cargo build --release
-    ./target/release/tensorlens serve                                      # pythia-70m, dashboard on http://127.0.0.1:8090
+    ./target/release/tensorlens serve                                      # pythia-1.4b, dashboard on http://127.0.0.1:8090
+    ./target/release/tensorlens serve --model pythia-70m                   # the smallest, under 1 GB of RAM
     ./target/release/tensorlens serve --model gpt2                         # GPT-2 small, fetched on first use
     ./target/release/tensorlens serve --model gpt2 --sae gpt2-res-jb-8     # with a sparse autoencoder for layer 8
     ./target/release/tensorlens serve --model /path/to/Inkling-2-Mini

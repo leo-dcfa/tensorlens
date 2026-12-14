@@ -4,6 +4,7 @@
 //! `--model`, the first two run Pythia-70m, fetched once (see [`fetch`]).
 
 mod fetch;
+mod progress;
 
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -46,7 +47,7 @@ enum Command {
     /// Serve the HTTP API, the live lens feed and the dashboard.
     Serve {
         /// A model folder, or the name of a model TensorLens fetches itself (pythia-70m up to
-        /// pythia-12b, gpt2). Default: pythia-70m, downloaded from Hugging Face on first use.
+        /// pythia-12b, gpt2). Default: pythia-1.4b, downloaded from Hugging Face on first use.
         ///
         /// Give it more than once (or comma-separated) to choose between models in the dashboard: the first
         /// is loaded at start-up, the others when they are selected. Fetched models already in the cache
@@ -173,8 +174,18 @@ fn load_engine(
     backend: BackendArgs,
 ) -> Result<Arc<dyn Engine>, String> {
     let folder = fetch::resolve(model)?;
-    eprintln!("loading {} ...", folder.display());
+    eprintln!("loading {}", folder.display());
     let started = std::time::Instant::now();
+    let name = folder
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| folder.display().to_string());
+    let loading = progress::Activity::start(move |elapsed| {
+        format!(
+            "loading {name} into memory, {}",
+            progress::duration(elapsed.as_secs_f64())
+        )
+    });
     let engine = tl_engine::load_engine(
         &folder,
         EngineOptions {
@@ -186,7 +197,9 @@ fn load_engine(
             kernel_dir: backend.kernel_dir,
         },
     )
-    .map_err(|error| format!("cannot load the engine: {error:#}"))?;
+    .map_err(|error| format!("cannot load the engine: {error:#}"));
+    drop(loading);
+    let engine = engine?;
     eprintln!(
         "loaded in {:.1}s on {}",
         started.elapsed().as_secs_f32(),
@@ -247,6 +260,24 @@ fn run_serve(
     if let Err(error) = free {
         eprintln!("TensorLens cannot serve on {address}: {error}");
         return ExitCode::FAILURE;
+    }
+    let model = if model.is_empty() {
+        vec![fetch::SERVE_DEFAULT_MODEL.to_string()]
+    } else {
+        model
+    };
+    if !mock {
+        // Fetching and loading come before the server listens: say where it will be, so a browser that
+        // cannot connect yet is not taken for a broken engine.
+        let host = if config.host.contains(':') {
+            format!("[{}]", config.host)
+        } else {
+            config.host.clone()
+        };
+        eprintln!(
+            "TensorLens will serve {} on http://{host}:{} once it is loaded",
+            model[0], config.port
+        );
     }
     let models = if mock {
         Models::single(Arc::new(tl_server::mock::MockEngine::new()))
@@ -519,7 +550,7 @@ fn model_choices(
     let first = given
         .first()
         .cloned()
-        .unwrap_or_else(|| fetch::DEFAULT_MODEL.to_string());
+        .unwrap_or_else(|| fetch::SERVE_DEFAULT_MODEL.to_string());
     specs.push((loaded_name.to_string(), first));
     for spec in given.iter().skip(1) {
         let name = Path::new(spec)

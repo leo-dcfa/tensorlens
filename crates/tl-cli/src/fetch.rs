@@ -7,12 +7,24 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-/// The model `serve` and `generate` run when none is named.
+use crate::progress::{self, Activity};
+
+/// Files at least this big get a moving status line while they are fetched or checked; smaller ones are done
+/// before it would show.
+const SHOW_PROGRESS: u64 = 10_000_000;
+
+/// The model `generate` and `inspect` run when none is named: the smallest, quick to fetch and to run.
 pub const DEFAULT_MODEL: &str = "pythia-70m";
+
+/// The model `serve` runs when none is named: big enough for the dashboard to show something worth reading
+/// (it gets "The capital of France is" right), small enough for a laptop's CPU (about 6 GB of memory).
+pub const SERVE_DEFAULT_MODEL: &str = "pythia-1.4b";
 
 struct File {
     name: &'static str,
@@ -522,6 +534,12 @@ pub fn resolve(model: Option<&str>) -> Result<PathBuf, String> {
 }
 
 /// The marker a verified download leaves, so start-up does not hash gigabytes every time.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().trim_end_matches(".part").to_string())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 fn marker(folder: &Path) -> PathBuf {
     folder.join(".tensorlens-verified")
 }
@@ -535,9 +553,22 @@ fn is_complete(known: &Known, folder: &Path) -> bool {
         })
 }
 
+/// The SHA-256 of a file, with a moving line while a big one is read: checking 3 GB takes a while.
 fn sha256(path: &Path) -> Result<String, String> {
     let mut file = std::fs::File::open(path)
         .map_err(|error| format!("reading {}: {error}", path.display()))?;
+    let total = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let read_so_far = Arc::new(AtomicU64::new(0));
+    let _activity = (total >= SHOW_PROGRESS).then(|| {
+        let name = file_name(path);
+        let read_so_far = Arc::clone(&read_so_far);
+        Activity::start(move |elapsed| {
+            format!(
+                "checking {name}  {}",
+                progress::transfer(read_so_far.load(Ordering::Relaxed), total, elapsed)
+            )
+        })
+    });
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 20];
     loop {
@@ -548,6 +579,7 @@ fn sha256(path: &Path) -> Result<String, String> {
             break;
         }
         hasher.update(&buffer[..read]);
+        read_so_far.fetch_add(read as u64, Ordering::Relaxed);
     }
     Ok(hasher
         .finalize()
@@ -575,7 +607,7 @@ fn download(known: &Known, folder: &Path) -> Result<(), String> {
             continue;
         }
         let partial = folder.join(format!("{}.part", file.name));
-        let status = Command::new("curl")
+        let child = Command::new("curl")
             .args([
                 "--fail",
                 "--location",
@@ -586,12 +618,14 @@ fn download(known: &Known, folder: &Path) -> Result<(), String> {
                 "--silent",
                 "--show-error",
             ])
-            // A progress bar for the weights, nothing for the small files.
-            .args((file.bytes > 10_000_000).then_some("--progress-bar"))
             .arg("--output")
             .arg(&partial)
             .arg(known.url(file))
-            .status()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            // curl's own error comes back in ours, rather than through the middle of the moving line.
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|error| {
                 format!(
                     "cannot run curl to download {} ({error}). Download the files of \
@@ -599,9 +633,46 @@ fn download(known: &Known, folder: &Path) -> Result<(), String> {
                     file.name, known.repository
                 )
             })?;
-        if !status.success() {
+        // How far it is comes from the size of the file curl is writing.
+        let activity = (file.bytes >= SHOW_PROGRESS).then(|| {
+            let (name, total, watched) = (file.name, file.bytes, partial.clone());
+            Activity::start(move |elapsed| {
+                let done = std::fs::metadata(&watched)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0);
+                if done == 0 {
+                    format!(
+                        "fetching {name}  connecting to huggingface.co, {}",
+                        progress::duration(elapsed.as_secs_f64())
+                    )
+                } else {
+                    format!(
+                        "fetching {name}  {}",
+                        progress::transfer(done, total, elapsed)
+                    )
+                }
+            })
+        });
+        let output = child
+            .wait_with_output()
+            .map_err(|error| format!("waiting for curl: {error}"))?;
+        drop(activity);
+        if !output.status.success() {
             let _ = std::fs::remove_file(&partial);
-            return Err(format!("downloading {} failed ({status})", known.url(file)));
+            let said = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "downloading {} failed ({}){}",
+                known.url(file),
+                output.status,
+                if said.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", said.trim())
+                }
+            ));
+        }
+        if file.bytes >= SHOW_PROGRESS {
+            eprintln!("  fetched {} ({})", file.name, progress::size(file.bytes));
         }
         let found = sha256(&partial)?;
         if found != file.sha256 {
@@ -634,6 +705,11 @@ mod tests {
     fn an_unknown_name_is_refused_with_the_known_ones() {
         let error = resolve(Some("no-such-model-anywhere")).unwrap_err();
         assert!(error.contains("pythia-70m"), "{error}");
+    }
+
+    #[test]
+    fn the_serve_default_is_a_known_model() {
+        assert!(KNOWN.iter().any(|known| known.name == SERVE_DEFAULT_MODEL));
     }
 
     #[test]
