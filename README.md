@@ -7,6 +7,8 @@ it serves. TensorLens goes the other way: every step between layers is a named p
 (live, while tokens are generated) and **changed** (switch an expert off, scale a dimension, steer the residual
 stream, run the loop fewer times) without restarting anything.
 
+![the model in 3D: a token travelling through Pythia-1.4b](docs/model3d.gif)
+
 > **Status: early.** The focus is interpretability research on small models, not serving every model. Pythia
 > (the default, fetched on first run) and GPT-2 run on the CPU with attention patterns, head ablation,
 > activation and path patching, attribution, probes, steering and sparse autoencoder features. Inkling 2 Mini runs on a CPU reference (about 3 tokens/s) or CUDA (about 50 tokens/s on
@@ -24,9 +26,8 @@ plate of light per layer, the output head and the token that came next. Each pla
 on top and the MLP below, and the more a part wrote for this token the more of its dots are lit; the threads
 between plates are the residual stream. Under each plate is the logit lens. Beside it, the token inspector shows
 what each layer wrote, the lens where the token is, and the next-token probabilities. Play, step, turn it, point
-at a plate, click to pin it everywhere else. Plain WebGL, no library.
-
-![the model in 3D](docs/model3d.gif)
+at a plate, click to pin it everywhere else. Plain WebGL, no library. It is the first panel of the dashboard
+and the recording at the top of this page.
 
 **The lens, and what the model finally says.** Pin a token at a layer: the lens candidates are the state
 entering that layer, read early; the output choices under them are what the model says after its last layer.

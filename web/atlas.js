@@ -236,8 +236,8 @@
   };
 
   const TOUR = [
-    { topic: 'flow', title: 'Run a prompt', text: 'Type a prompt and press Generate. The token flow fills in as the model reads and writes, one column per token.' },
-    { topic: 'model3d', title: 'Watch a token travel', text: 'The 3D view plays each token through the layers, left to right. Pause it, step it, and read the lens under the plates to see the answer form.' },
+    { topic: 'model3d', title: 'Run a prompt', text: 'Type a prompt and press Generate. The 3D view under it plays each token through the layers, left to right. Pause it, step it, and read the lens under the plates to see the answer form.' },
+    { topic: 'flow', title: 'See every token at once', text: 'Under the 3D view, the token flow has one column per token and one row per layer, coloured as the model reads and writes.' },
     { topic: 'flow', title: 'Pin a cell', text: 'Click any cell of the token flow, or a plate in 3D. The panels below switch to that token at that layer.' },
     { topic: 'cell', title: 'Read the lens', text: 'The cell detail shows what the model would say at every layer of that token’s path, and where the final answer first takes the lead.' },
     { topic: 'interventions', title: 'Change something', text: 'Switch off an expert or a head, scale a sublayer, or steer towards a word, then Generate again and compare. Nothing restarts.' },

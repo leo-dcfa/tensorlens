@@ -38,38 +38,6 @@
     <pre id="answer" class="answer" aria-live="polite"></pre>
   </section>
 
-  <section class="panel" data-guide="flow">
-    <div class="row controls">
-      <strong>token flow</strong>
-      <label><span class="tip" tabindex="0" data-tip="What the cell colour shows.
-• residual norm: the size of the state entering the layer.
-• attention norm: how much attention wrote there (information moved in from other tokens).
-• mlp norm: how much the MLP or experts wrote (knowledge being recalled).
-• lens agrees: bright where decoding the state at that layer already gives the token the model finally chose. This shows at which layer the answer is decided.
-• intervened: lights the cells your interventions acted on.">colour</span>
-        <select id="colour-mode" data-segmented aria-label="colour">
-          <option value="resid" data-short="stream">residual norm</option>
-          <option value="attn" data-short="attention">attention norm</option>
-          <option value="mlp" data-short="MLP">mlp norm</option>
-          <option value="agreement" data-short="lens agrees">lens agrees with the final answer</option>
-          <option value="intervened" data-short="intervened">intervened</option>
-        </select>
-      </label>
-      <label><span class="tip" tabindex="0" data-tip="auto: colours stretch to the largest value in this request, best for seeing the pattern. absolute: a fixed scale, so two runs (before and after an intervention) can be compared by eye.">scale</span>
-        <select id="norm-scale" data-segmented aria-label="scale">
-          <option value="auto">auto</option>
-          <option value="fixed">absolute</option>
-        </select>
-      </label>
-      <span class="muted">hover a cell for detail, click to pin it</span>
-    </div>
-    <div id="flow-wrap" class="canvas-wrap">
-      <canvas id="flow"></canvas>
-      <div id="tooltip" class="tooltip" hidden></div>
-    </div>
-
-  </section>
-
   <section class="panel" id="model3d-panel" data-guide="model3d">
     <div class="row controls">
       <strong>model in 3D</strong>
@@ -150,6 +118,38 @@
         <span class="now-dot" aria-hidden="true"></span><span id="m3-now" class="now"></span>
       </div>
     </div>
+  </section>
+
+  <section class="panel" data-guide="flow">
+    <div class="row controls">
+      <strong>token flow</strong>
+      <label><span class="tip" tabindex="0" data-tip="What the cell colour shows.
+• residual norm: the size of the state entering the layer.
+• attention norm: how much attention wrote there (information moved in from other tokens).
+• mlp norm: how much the MLP or experts wrote (knowledge being recalled).
+• lens agrees: bright where decoding the state at that layer already gives the token the model finally chose. This shows at which layer the answer is decided.
+• intervened: lights the cells your interventions acted on.">colour</span>
+        <select id="colour-mode" data-segmented aria-label="colour">
+          <option value="resid" data-short="stream">residual norm</option>
+          <option value="attn" data-short="attention">attention norm</option>
+          <option value="mlp" data-short="MLP">mlp norm</option>
+          <option value="agreement" data-short="lens agrees">lens agrees with the final answer</option>
+          <option value="intervened" data-short="intervened">intervened</option>
+        </select>
+      </label>
+      <label><span class="tip" tabindex="0" data-tip="auto: colours stretch to the largest value in this request, best for seeing the pattern. absolute: a fixed scale, so two runs (before and after an intervention) can be compared by eye.">scale</span>
+        <select id="norm-scale" data-segmented aria-label="scale">
+          <option value="auto">auto</option>
+          <option value="fixed">absolute</option>
+        </select>
+      </label>
+      <span class="muted">hover a cell for detail, click to pin it</span>
+    </div>
+    <div id="flow-wrap" class="canvas-wrap">
+      <canvas id="flow"></canvas>
+      <div id="tooltip" class="tooltip" hidden></div>
+    </div>
+
   </section>
 
   <section class="panel" id="stream-panel" data-guide="stream">

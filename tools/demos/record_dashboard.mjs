@@ -267,6 +267,7 @@ const scenes = {
         }
       };
     })()`);
+    await browser.run(hide('#model3d-panel', true));
     await recording.region('.panel', '#flow-wrap');
     await recording.caption('Ask something. Every token is traced through all 48 layer visits while it is generated.');
     recording.start();
@@ -303,6 +304,7 @@ const scenes = {
     await browser.run(set('prompt', 'The capital of France is'));
     await browser.run(set('colour-mode', 'intervened'));
     const recording = new Recording(browser, 'interventions');
+    await browser.run(hide('#model3d-panel', true));
     await recording.region('.panel', '#form-loop');
     await recording.caption('The model as published.');
     recording.start();
@@ -350,12 +352,13 @@ scenes.views = async (browser) => {
   await browser.run(set('max-tokens', '6'));
   await browser.run(set('prompt', 'The capital of France is'));
   // The grid and the 3D view have their own recordings; without them the stream sits right under the prompt.
-  await browser.run(hide('main > section.panel:nth-of-type(2)', true));
+  await browser.run(hide('section.panel[data-guide="flow"]', true));
   await browser.run(hide('#model3d-panel', true));
   await browser.run(hide('#neuron-panel', true));
-  for (const panel of ['#attention-panel', '#features-panel', '#attribution-panel', '#patch-panel', '#path-panel', '#capture-panel']) {
+  for (const panel of ['#attention-panel', '#features-panel', '#attribution-panel', '#patch-panel', '#path-panel', '#capture-panel', '#params-panel']) {
     await browser.run(hide(panel, true));
   }
+  await browser.run(hide('main > .grid-2', true));
   // Events are made in the page: a real pointer event sent while a frame is being captured can land elsewhere.
   const point = (selector, x, y, click) => browser.run(`(() => {
     const target = document.querySelector(${JSON.stringify(selector)});
@@ -403,7 +406,8 @@ scenes.model3d = async (browser) => {
   await open(browser);
   await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
   await browser.run(`document.getElementById('flow-wrap').style.minHeight = ''`);
-  await browser.run(hide('main > section.panel:nth-of-type(2)', true));
+  await browser.run(hide('section.panel[data-guide="flow"]', true));
+  await browser.run(hide('main > :not(:first-child):not(#model3d-panel)', true));
   await browser.run(set('max-tokens', '6'));
   await browser.run(set('prompt', ''));
   const recording = new Recording(browser, 'model3d');
@@ -523,7 +527,7 @@ scenes.circuits = async (browser) => {
   await generate(browser);
   await pin(browser, 4, 15);
   await sleep(1200);
-  await browser.run(hide('main > section.panel:nth-of-type(2)', true));
+  await browser.run(hide('section.panel[data-guide="flow"]', true));
   await browser.run(hide('#stream-panel', true));
   await browser.run(hide('#neuron-panel', true));
   await browser.run(hide('main > .grid-2', true));
