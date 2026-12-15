@@ -235,6 +235,16 @@
       sized(el.attentionCanvas, 10, 10);
       return;
     }
+    const off = [];
+    for (let head = 0; head < shown.heads; head += 1) {
+      if (headAblations(shown.layer, head).length) off.push(head);
+    }
+    el.attentionTitle.textContent =
+      'what “' + app.displayToken(S.columns[shown.position].token) + '” (position ' + shown.position +
+      ') read in layer ' + shown.layer + ' · ' + (off.length
+        ? (off.length === 1 ? 'head ' + off[0] + ' is' : 'heads ' + off.join(', ') + ' are') +
+          ' off: still drawn where they look, but what they write is removed · click a name to switch it back on'
+        : 'click a head’s name to switch it off');
     const geom = C.geomA;
     const ctx = sized(
       el.attentionCanvas,
@@ -249,23 +259,37 @@
       return index === shown.position ? '#5eead4' : '#cbd5e1';
     });
     const names = [];
-    for (let head = 0; head < shown.heads; head += 1) names.push('head ' + head);
+    for (let head = 0; head < shown.heads; head += 1) {
+      names.push((headAblations(shown.layer, head).length ? '✕ head ' : 'head ') + head);
+    }
     rowLabels(ctx, geom, names, function (head) {
       return headAblations(shown.layer, head).length ? '#f97848' : '#8792a4';
     });
     for (let head = 0; head < shown.heads; head += 1) {
+      // A head switched off still looks where it looked (its pattern is computed before its output is
+      // removed), so its row is drawn faint and struck through rather than left out.
       const off = headAblations(shown.layer, head).length > 0;
       for (let source = 0; source < shown.sources; source += 1) {
         const weight = shown.weights[head * shown.sources + source];
         // The square root keeps weak links visible beside a head that reads one token only.
         ctx.fillStyle = app.ramp(Math.sqrt(weight));
-        ctx.globalAlpha = off ? 0.35 : 1;
+        ctx.globalAlpha = off ? 0.18 : 1;
         ctx.fillRect(
           geom.left + source * geom.cellW,
           geom.top + head * geom.cellH,
           geom.cellW - 1,
           geom.cellH - 1
         );
+      }
+      if (off) {
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = '#f97848';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        const y = geom.top + head * geom.cellH + geom.cellH / 2;
+        ctx.moveTo(geom.left - 2, y);
+        ctx.lineTo(geom.left + shown.sources * geom.cellW + 1, y);
+        ctx.stroke();
       }
     }
     ctx.globalAlpha = 1;
@@ -296,9 +320,7 @@
         sources: reply.sources,
         weights: reply.weights,
       };
-      el.attentionTitle.textContent =
-        'what “' + app.displayToken(S.columns[pin.position].token) + '” (position ' + pin.position +
-        ') read in layer ' + C.attention.layer + ' · click a head’s name to switch it off';
+
     } catch (error) {
       if (token !== C.attentionToken) return;
       C.attention = null;
@@ -320,7 +342,9 @@
     showTip(event, 'layer ' + shown.layer + ' head ' + hit.row + '\n“' +
       app.displayToken(S.columns[shown.position].token) + '” reads “' +
       app.displayToken(S.columns[hit.column] && S.columns[hit.column].token) + '” (position ' + hit.column +
-      '): ' + app.pct(weight));
+      '): ' + app.pct(weight) + (headAblations(shown.layer, hit.row).length
+        ? '\nswitched off: it still looks here, but nothing it writes reaches the stream'
+        : ''));
   });
   el.attentionCanvas.addEventListener('mouseleave', hideTip);
   el.attentionCanvas.addEventListener('click', function (event) {
