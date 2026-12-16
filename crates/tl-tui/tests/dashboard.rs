@@ -4,7 +4,7 @@
 mod common;
 
 use common::Dashboard;
-use ratatui::crossterm::event::{KeyCode, MouseButton, MouseEventKind};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::style::Color;
 use tl_tui::app::{Focus, Hit, View};
 
@@ -184,6 +184,74 @@ fn changes_are_added_listed_and_removed() {
     assert!(dashboard.state.engine().interventions().is_empty());
 }
 
+#[test]
+fn the_number_of_tokens_to_generate_is_typed() {
+    let mut dashboard = Dashboard::mock();
+    assert!(screen(&dashboard).contains("up to 16 tokens"));
+
+    // From the prompt, ctrl+n takes the keyboard to the number: digits go there and not into the prompt.
+    dashboard.keys("Hi");
+    dashboard
+        .app
+        .key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    assert_eq!(dashboard.app.focus, Focus::Tokens);
+    assert!(screen(&dashboard).contains("how many tokens to generate: type a number"));
+    dashboard.keys("4x0").key(KeyCode::Backspace).keys("8");
+    assert!(line_with(&screen(&dashboard), "tokens ›").contains("up to 48"));
+    dashboard.key(KeyCode::Enter);
+    assert_eq!(
+        (dashboard.app.max_tokens, dashboard.app.focus),
+        (48, Focus::Prompt)
+    );
+    assert_eq!(dashboard.app.prompt.text, "Hi");
+    assert!(screen(&dashboard).contains("up to 48 tokens"));
+
+    // That many are asked for. The mock engine has 16 tokens to say, so fewer cut it short.
+    dashboard.key(KeyCode::Enter).settle();
+    assert!(screen(&dashboard).contains("16 tokens in"));
+    dashboard
+        .app
+        .key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    dashboard
+        .keys("5")
+        .key(KeyCode::Enter)
+        .key(KeyCode::Enter)
+        .settle();
+    let answer = screen(&dashboard);
+    let summary = line_with(&answer, "┌ Answer");
+    assert!(
+        summary.contains(" 5 tokens in") && summary.contains("length"),
+        "{answer}"
+    );
+
+    // From a view it is n, and Esc leaves the number as it was.
+    dashboard.key(KeyCode::Esc).keys("n7").key(KeyCode::Esc);
+    assert_eq!(
+        (dashboard.app.max_tokens, dashboard.app.focus),
+        (5, Focus::View)
+    );
+    // More than the engine is asked for at once becomes the most, and the dashboard says so.
+    dashboard.keys("n9999").key(KeyCode::Enter);
+    assert_eq!(dashboard.app.max_tokens, 256);
+    assert!(screen(&dashboard).contains("1 to 256 can be asked for"));
+    dashboard.keys("n0").key(KeyCode::Enter);
+    assert_eq!(dashboard.app.max_tokens, 1);
+    // Nothing typed changes nothing.
+    dashboard.keys("n").key(KeyCode::Enter);
+    assert_eq!(dashboard.app.max_tokens, 1);
+
+    // A click on the number does the same, and a click elsewhere keeps what was typed.
+    click(&mut dashboard, "up to 1 tokens");
+    assert_eq!(dashboard.app.focus, Focus::Tokens);
+    dashboard.keys("12");
+    click(&mut dashboard, "2 Subtitles");
+    assert_eq!(
+        (dashboard.app.max_tokens, dashboard.app.focus),
+        (12, Focus::View)
+    );
+    assert_eq!(dashboard.app.view, View::Subtitles);
+}
+
 fn click<'a>(dashboard: &'a mut Dashboard, needle: &str) -> &'a mut Dashboard {
     dashboard.click(WIDTH, HEIGHT, needle)
 }
@@ -327,8 +395,8 @@ fn the_subtitles_and_what_opens_over_the_dashboard_answer_to_the_mouse() {
 
     // Changes: a click on a row chooses it, and the keys named below act on it.
     click(&mut dashboard, "1 Token flow");
-    click(&mut dashboard, "z silence the layer's attention").settle();
-    click(&mut dashboard, "Z its MLP").settle();
+    click(&mut dashboard, "z attention off").settle();
+    click(&mut dashboard, "Z MLP off").settle();
     click(&mut dashboard, "6 Changes").settle();
     assert_eq!(dashboard.app.changes.len(), 2);
     let second = format!("#{}", dashboard.app.changes[1].id);

@@ -380,9 +380,23 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 
 fn draw_prompt(frame: &mut Frame, app: &App, area: Rect) {
     let focused = app.focus == Focus::Prompt;
-    let mut settings = Pieces::default()
+    // The number of tokens: ‹ and › step it, and a click on it takes the keyboard there to type it.
+    let typing = app.focus == Focus::Tokens;
+    let settings = Pieces::default()
         .button(" ‹", theme::muted(), view_key('['))
-        .text(format!(" up to {} tokens ", app.max_tokens), theme::dim())
+        .button(" up to ", theme::dim(), Hit::Tokens);
+    let number_at = settings.width;
+    let settings = if typing {
+        settings.button(
+            padded(&app.typed_tokens, 4),
+            theme::accent().add_modifier(Modifier::UNDERLINED),
+            Hit::Tokens,
+        )
+    } else {
+        settings.button(app.max_tokens.to_string(), theme::text(), Hit::Tokens)
+    };
+    let mut settings = settings
+        .button(" tokens ", theme::dim(), Hit::Tokens)
         .button("› ", theme::muted(), view_key(']'));
     if app.has_writes() {
         let lens = if app.writes {
@@ -422,6 +436,10 @@ fn draw_prompt(frame: &mut Frame, app: &App, area: Rect) {
     // The settings end at the corner of the box.
     if let Some(x) = (area.width as usize).checked_sub(1 + settings.width) {
         settings.mark(app, area, x, area.height as usize - 1);
+        if typing && app.models.is_none() && !app.help {
+            let caret = x + number_at + app.typed_tokens.len();
+            frame.set_cursor_position((area.x + caret as u16, area.bottom() - 1));
+        }
     }
     let room = Rect {
         x: inner.x + 1,
@@ -524,12 +542,28 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                     ("Tab next view", KeyCode::Tab),
                 ],
             );
-            arrows(keys, ("↑", KeyCode::Up), ("↓", KeyCode::Down), "token").button(
-                "ctrl+c quit",
-                dim,
-                Hit::Key(KeyCode::Char('c'), KeyModifiers::CONTROL),
-            )
+            arrows(keys, ("↑", KeyCode::Up), ("↓", KeyCode::Down), "token")
+                .button(
+                    "ctrl+n how many tokens",
+                    dim,
+                    Hit::Key(KeyCode::Char('n'), KeyModifiers::CONTROL),
+                )
+                .text(" · ", dim)
+                .button(
+                    "ctrl+c quit",
+                    dim,
+                    Hit::Key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                )
         }
+        Focus::Tokens => named(
+            keys.text("how many tokens to generate: type a number · ", dim),
+            &[("Enter keep it", KeyCode::Enter)],
+        )
+        .button(
+            format!("Esc stay at {}", app.max_tokens),
+            dim,
+            key(KeyCode::Esc),
+        ),
         Focus::Field => {
             let keys = named(keys, &[("Enter sweep", KeyCode::Enter)]);
             arrows(keys, ("↑", KeyCode::Up), ("↓", KeyCode::Down), "field").button(
@@ -542,8 +576,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             let own: &[(&str, KeyCode)] = match app.view {
                 View::Flow => &[
                     ("m colour", KeyCode::Char('m')),
-                    ("z silence the layer's attention", KeyCode::Char('z')),
-                    ("Z its MLP", KeyCode::Char('Z')),
+                    ("z attention off", KeyCode::Char('z')),
+                    ("Z MLP off", KeyCode::Char('Z')),
                 ],
                 View::Subtitles => &[
                     ("p sublayer", KeyCode::Char('p')),
@@ -580,6 +614,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 keys,
                 &[
                     ("i prompt", KeyCode::Char('i')),
+                    ("n tokens", KeyCode::Char('n')),
                     ("o model", KeyCode::Char('o')),
                     ("? keys", KeyCode::Char('?')),
                 ],
@@ -1937,7 +1972,7 @@ fn draw_models(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
-    const KEYS: [(&str, &str); 22] = [
+    const KEYS: [(&str, &str); 23] = [
         ("Enter", "send the prompt (in Patching: run the sweep)"),
         ("Esc", "leave the prompt; stop a running request"),
         ("i  /", "back to the prompt"),
@@ -1945,12 +1980,13 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         ("↑ ↓  j k", "the token before, the token after"),
         ("← →  h l", "the layer before, the layer after"),
         ("g  G", "the first token, the last token"),
-        ("[  ]", "fewer or more tokens to generate"),
+        ("n  ctrl+n", "type how many tokens to generate"),
+        ("[  ]", "eight tokens fewer, eight more"),
         ("w", "write lens on or off (the subtitles need it)"),
         ("t", "send the prompt as a chat message, if the model chats"),
         ("o", "open the list of models"),
         ("m", "Token flow: what the cells are coloured by"),
-        ("z  Z", "Token flow: silence the layer's attention, its MLP"),
+        ("z  Z", "Token flow: the layer's attention off, its MLP off"),
         (
             "p  a  - +",
             "Subtitles: sublayer, every token, words a token",

@@ -75,6 +75,8 @@ pub enum Focus {
     View,
     /// Typing one of the patching view's fields.
     Field,
+    /// Typing how many tokens the next request may generate.
+    Tokens,
 }
 
 /// What a cell of the token flow is coloured by.
@@ -286,6 +288,8 @@ pub enum Hit {
     },
     /// A field of the patching form.
     Field(usize),
+    /// The number of tokens to generate: a click there and the number can be typed.
+    Tokens,
     Change(usize),
     Model(usize),
     /// A key named on the screen, pressed by clicking its name.
@@ -330,6 +334,10 @@ pub struct App {
     pub view: View,
     pub prompt: Input,
     pub max_tokens: u32,
+    /// The number being typed in place of `max_tokens`, while the keyboard is there.
+    pub typed_tokens: String,
+    /// Where the keyboard was before it, and goes back to.
+    tokens_from: Focus,
     /// Ask the next request for the write lens, which the subtitles read.
     pub writes: bool,
     /// Send the prompt as a chat message, for a model that has a chat template.
@@ -380,6 +388,8 @@ impl App {
             view: View::Flow,
             prompt,
             max_tokens: 16,
+            typed_tokens: String::new(),
+            tokens_from: Focus::Prompt,
             chat: false,
             run: Run::default(),
             answer: String::new(),
@@ -788,6 +798,38 @@ impl App {
             .ask(Ask::Patching, Method::POST, "/lens/patch", Some(body));
     }
 
+    /// Take the keyboard to the number of tokens to generate.
+    fn type_tokens(&mut self) {
+        if self.focus != Focus::Tokens {
+            self.tokens_from = self.focus;
+            self.focus = Focus::Tokens;
+        }
+        self.typed_tokens.clear();
+    }
+
+    /// Give the keyboard back, with the number that was typed if `keep` and there is one.
+    fn typed(&mut self, keep: bool) {
+        if self.focus != Focus::Tokens {
+            return;
+        }
+        self.focus = self.tokens_from;
+        let typed = std::mem::take(&mut self.typed_tokens);
+        if !keep || typed.is_empty() {
+            return;
+        }
+        // Only digits get in, so what does not parse is a number too large to hold.
+        let asked = typed.parse::<u32>().unwrap_or(u32::MAX);
+        self.max_tokens = asked.clamp(1, MAX_TOKENS);
+        self.status = if asked == self.max_tokens {
+            format!("the next request generates up to {asked} tokens")
+        } else {
+            format!(
+                "up to {} tokens: 1 to {MAX_TOKENS} can be asked for",
+                self.max_tokens
+            )
+        };
+    }
+
     /// Put the token cursor on a token. The cursor then stays there while more tokens arrive.
     fn point_token(&mut self, token: usize) {
         self.token = token.min(self.run.columns.len().saturating_sub(1));
@@ -850,6 +892,11 @@ impl App {
                 // A field is one line: a pasted line break would be a token of its own.
                 let line = text.replace(['\r', '\n'], " ");
                 self.patch.fields[self.patch.field].insert(&line);
+            }
+            Focus::Tokens => {
+                for c in text.chars() {
+                    self.tokens_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+                }
             }
             Focus::View => {}
         }
@@ -935,7 +982,10 @@ impl App {
         }
         self.error = None;
         self.status.clear();
+        // A click away from a number being typed keeps the number, as it does in a form.
+        self.typed(true);
         match hit {
+            Hit::Tokens => return self.type_tokens(),
             Hit::ViewKey(code) => {
                 return self.view_key(KeyEvent::new(code, KeyModifiers::NONE));
             }
@@ -1008,6 +1058,12 @@ impl App {
         }
         self.error = None;
         self.status.clear();
+        if control && key.code == KeyCode::Char('n') {
+            return self.type_tokens();
+        }
+        if self.focus == Focus::Tokens {
+            return self.tokens_key(key);
+        }
         match key.code {
             KeyCode::Tab => return self.cycle_view(1),
             KeyCode::BackTab => return self.cycle_view(-1),
@@ -1018,6 +1074,22 @@ impl App {
             Focus::Prompt => self.prompt_key(key),
             Focus::Field => self.field_key(key),
             Focus::View => self.view_key(key),
+            Focus::Tokens => self.tokens_key(key),
+        }
+    }
+
+    /// A number is being typed: digits make it, Enter keeps it, Esc leaves the number as it was.
+    fn tokens_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char(c) if c.is_ascii_digit() && self.typed_tokens.len() < 4 => {
+                self.typed_tokens.push(c);
+            }
+            KeyCode::Backspace => {
+                self.typed_tokens.pop();
+            }
+            KeyCode::Enter | KeyCode::Tab => self.typed(true),
+            KeyCode::Esc => self.typed(false),
+            _ => {}
         }
     }
 
@@ -1109,6 +1181,7 @@ impl App {
                     (self.max_tokens + 8).min(MAX_TOKENS)
                 };
             }
+            KeyCode::Char('n') => self.type_tokens(),
             KeyCode::Char('o') => self.open_models(),
             KeyCode::Char('w') => {
                 if self.has_writes() {

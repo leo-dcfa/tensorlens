@@ -453,7 +453,8 @@ press Enter; Esc leaves the prompt for the view, `i` goes back to it.
 |---|---|
 | `1` to `6`, Tab | Token flow, Subtitles, Attention, Attribution, Patching, Changes |
 | arrows, or `h` `j` `k` `l` | the cursor: up and down over tokens, left and right over layers. Every view shows the cell it is on |
-| `[` `]` | fewer or more tokens to generate |
+| `n` | how many tokens to generate: type the number, then Enter (ctrl+n while typing the prompt). 1 to 256 |
+| `[` `]` | eight tokens fewer, eight more |
 | `w` | the write lens on or off (the subtitles need it; a request without it is faster) |
 | `o` | the list of models: the ones `--model` named, the ones already fetched, and GPT-2 |
 | `m` | Token flow: what the cells are coloured by |
@@ -468,7 +469,8 @@ press Enter; Esc leaves the prompt for the view, `i` goes back to it.
 **The mouse does the same.** A click on a tab opens the view. A click on a token, a cell of a grid, a layer, a
 head or a word of the subtitles puts the cursor there, and dragging moves it along. The wheel walks the
 tokens, and the layers when it is over a list of layers. Every key named on the bottom line is pressed by a
-click on its name, so are `‹` and `›` around the number of tokens and "write lens on" under the prompt, and
+click on its name, so are `‹` and `›` around the number of tokens and "write lens on" under the prompt (a
+click on the number itself and it can be typed), and
 the model's name at the top opens the list of models (a click chooses one, a second click switches to it).
 A click on the prompt takes the keyboard back to it. Since the mouse now belongs to the dashboard, the
 terminal selects text only with a modifier held: shift in Ghostty and most others, option in iTerm, fn in
