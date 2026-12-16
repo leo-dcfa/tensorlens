@@ -179,12 +179,16 @@ class Client:
     def generate(self, prompt: Union[str, List[Dict[str, str]]], max_tokens: int = 24, *,
                  temperature: float = 0.0, top_p: float = 1.0, seed: Optional[int] = None,
                  lens_top_k: int = 5, next_top_k: int = 5, trace_prompt: bool = True,
-                 **settings: Any) -> Run:
+                 writes: int = 0, **settings: Any) -> Run:
         """Run a prompt and return the text with the trace of every token.
 
         ``prompt`` is raw text to continue, or a list of chat messages (``{"role": ..., "content": ...}``)
         for the model's chat template. ``lens_top_k`` is the number of logit-lens candidates kept per visit;
         0 switches the lens off, which is faster.
+
+        ``writes`` switches the write lens on: for every visit, that many of the tokens its attention and
+        its MLP raised most (``run.writes``, ``run.subtitles``). Pythia and GPT-2 have it; a model without
+        it refuses.
 
         Further keywords are the model's own chat settings, as ``lens.settings`` lists them: for a model
         with a thinking effort, ``reasoning_effort="low"``.
@@ -193,6 +197,8 @@ class Client:
         path, body = self._body(prompt, max_tokens, temperature, top_p, seed, settings)
         body["lens"] = {"trace": True, "top_k": lens_top_k, "next_top_k": next_top_k,
                         "trace_prompt": trace_prompt}
+        if writes:
+            body["lens"]["writes"] = writes
         return Run(self._call("POST", path, body), visits)
 
     def chat(self, message: str, max_tokens: int = 64, **options: Any) -> Run:

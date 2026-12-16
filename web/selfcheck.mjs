@@ -14,6 +14,7 @@ import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, 'app.js'), 'utf8');
+const subtitlesSource = readFileSync(join(here, 'subtitles.js'), 'utf8');
 const KEY_STORAGE = 'tensorlens.key';
 
 const failures = [];
@@ -56,6 +57,11 @@ function makeContext() {
     },
     beginPath() {},
     closePath() {},
+    moveTo() {},
+    lineTo() {},
+    arc() {},
+    stroke() {},
+    fill() {},
     rect() {},
     clip() {},
     translate() {},
@@ -80,7 +86,7 @@ function makeElement(id) {
     disabled: false,
     width: 300,
     height: 200,
-    style: {},
+    style: { setProperty() {} },
     context,
     classList: { add() {}, remove() {}, contains() { return false; } },
     addEventListener() {},
@@ -158,6 +164,15 @@ function traces(count) {
       lens: [
         { token: { id: 1000 + visit, text: `tok${visit}` }, prob: 0.5 },
         { token: { id: 2000 + visit, text: `decoy${visit}` }, prob: 0.1 },
+      ],
+      // The write lens: attention's strongest token is no word, so "words only" must fall back on the second;
+      // the MLP's is the token the model goes on to produce from the middle of the model on.
+      attn_writes: [
+        { token: { id: 3000 + visit, text: '\n\n' }, logit: 4, standout: 6 + visit * 0.1 },
+        { token: { id: 4000, text: ' France' }, logit: 3, standout: 5 + visit * 0.1 },
+      ],
+      mlp_writes: [
+        { token: { id: visit >= count / 2 ? 900 : 5000 + visit, text: visit >= count / 2 ? ' next' : `w${visit}` }, logit: 2, standout: 1 + visit },
       ],
       intervened: visit % 7 === 0,
     });
@@ -295,7 +310,15 @@ function createApp(options = {}) {
   }
 
   vm.runInContext(source, context, { filename: 'app.js' });
-  return { api: context.window.tensorlens, elementFor, runFrames, storage, history };
+  if (settings.subtitles) vm.runInContext(subtitlesSource, context, { filename: 'subtitles.js' });
+  return {
+    api: context.window.tensorlens,
+    subtitles: context.window.tensorlensSubtitles,
+    elementFor,
+    runFrames,
+    storage,
+    history,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -549,9 +572,66 @@ function checkThreeD() {
   check(m3.layout(48, 0).gap >= 0.3 && m3.layout(48, 0).grid === null, 'a dense model has no expert grid');
 }
 
+async function checkSubtitles() {
+  // A model with a write lens: the panel's script runs on the same page and follows the same events.
+  responses['/lens/info'] = Object.assign({}, info, { features: ['writes'] });
+  let app;
+  try {
+    app = createApp({ subtitles: true });
+    app.elementFor('subtitles-words').checked = true;
+    app.elementFor('subtitles-count').value = '4';
+    await app.api.init();
+  } finally {
+    responses['/lens/info'] = info;
+  }
+  const api = app.api;
+  const subtitles = app.subtitles;
+  check(subtitles && subtitles.pick, 'subtitles.js does not expose window.tensorlensSubtitles');
+  if (!subtitles) return;
+  check(api.hasFeature('writes') && !api.hasFeature('patch'), 'the model\'s features are not read');
+
+  api.onLensEvent({ type: 'request_start', request_id: 'req-1', prompt: [] });
+  api.onLensEvent(tokenEvent(0, 48, 'prompt'));
+  api.onLensEvent(tokenEvent(1, 48, 'generated'));
+  app.runFrames();
+  api.onLensEvent({ type: 'request_end', request_id: 'req-1', generated_tokens: 1, generation_seconds: 0.1, finish_reason: 'length' });
+  api.selectCell(0, 3);
+  app.runFrames();
+
+  const column = api.state.columns[0];
+  const words = subtitles.pick(column, { count: 4, part: 'both', wordsOnly: true });
+  check(words.length === 4, `expected 4 writes, got ${words.length}`);
+  check(words.every((write) => subtitles.wordLike(write.token.text)), 'a write that is no word was kept');
+  check(
+    words.every((write, index) => index === 0 || words[index - 1].visit <= write.visit),
+    'the writes are not in the order they were made'
+  );
+  // The same word written by every layer is one entry, at the layer where it stood out most.
+  const france = subtitles.pick(column, { count: 4, part: 'attn', wordsOnly: true });
+  check(france.length === 1 && france[0].visits.length === 48, 'a word written by 48 layers is not one entry');
+  check(
+    france.length === 1 && france[0].token.text === ' France' && france[0].visit === 47,
+    'the entry is not the word behind the strongest write'
+  );
+  const next = words.filter((write) => write.token.text === ' next');
+  check(next.length === 1 && next[0].visit === 47 && next[0].visits.length === 24, 'the token that came next is not one entry');
+  // Without the filter the strongest token of a write is shown whatever it is; one sublayer can be left out.
+  const all = subtitles.pick(column, { count: 2, part: 'attn', wordsOnly: false });
+  check(all.length === 1 && all[0].token.text === '\n\n' && all[0].part === 'attn', 'the raw attention writes are wrong');
+  const mlp = subtitles.pick(column, { count: 8, part: 'mlp', wordsOnly: true });
+  check(mlp.length === 8 && mlp.every((write) => write.part === 'mlp'), 'the MLP filter let attention through');
+  check(subtitles.pick({ visits: traces(4).map((trace) => Object.assign(trace, { attn_writes: [], mlp_writes: [] })) }, {}).length === 0,
+    'a request without the write lens produced words');
+
+  for (const [text, expected] of [[' Paris', true], ['42', true], ['\n\n', false], ['<|endoftext|>', false], ['\uFFFD', false], [')?', false], ['ça', true]]) {
+    check(subtitles.wordLike(text) === expected, `wordLike(${JSON.stringify(text)}) is not ${expected}`);
+  }
+}
+
 async function main() {
   try {
     await checkGridDraws();
+    await checkSubtitles();
     await checkStreamPayloads();
     await checkChosenToken();
     await checkKeyHandling();

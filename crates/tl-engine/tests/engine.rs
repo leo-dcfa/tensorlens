@@ -81,6 +81,7 @@ fn request(prompt: &[u32], max_new: u32, stop: Vec<u32>) -> GenerateRequest {
             trace_prompt: false,
             logit_lens_top_k: 0,
             next_top_k: 5,
+            write_lens_top_k: 0,
         },
     }
 }
@@ -240,6 +241,7 @@ fn tokenizer_and_chat_template() {
             trace_prompt: false,
             logit_lens_top_k: 0,
             next_top_k: 3,
+            write_lens_top_k: 0,
         },
     };
     let (summary, _events) = run(engine, &request);
@@ -743,6 +745,7 @@ fn sampling_is_reproducible_with_a_seed_and_fresh_without_one() {
             trace_prompt: false,
             logit_lens_top_k: 0,
             next_top_k: 0,
+            write_lens_top_k: 0,
         },
     };
     // No seed: every request is a fresh draw. Compare long continuations: two 16-token samples of this prompt

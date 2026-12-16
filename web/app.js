@@ -12,6 +12,8 @@
   const GUTTER = 150;
   const HEADER = 92;
   const MAX_COLUMNS = 400;
+  // Tokens per sublayer the write lens is asked for: enough to find a word behind a token that is not one.
+  const WRITES_TOP_K = 4;
   // One cell of the experts grid (layer by expert).
   const EXPERT_W = 11;
   const EXPERT_H = 22;
@@ -201,6 +203,21 @@
       default:
         return 'plain';
     }
+  }
+
+  /// Whether the model being served offers something beyond the three sites.
+  function hasFeature(name) {
+    return !!(state.info && state.info.features && state.info.features.indexOf(name) >= 0);
+  }
+
+  /// What one sublayer wrote, as the tokens it raised most: `"a" "b" "c"`.
+  function writtenText(written, count) {
+    return (written || [])
+      .slice(0, count)
+      .map(function (entry) {
+        return JSON.stringify(entry.token.text);
+      })
+      .join(' ');
   }
 
   function displayToken(token) {
@@ -718,6 +735,12 @@
                 .join('  ')
           );
         }
+        if (trace.attn_writes && trace.attn_writes.length) {
+          lines.push('attention wrote ' + writtenText(trace.attn_writes, 3));
+        }
+        if (trace.mlp_writes && trace.mlp_writes.length) {
+          lines.push('MLP wrote ' + writtenText(trace.mlp_writes, 3));
+        }
         if (trace.experts && trace.experts.length) {
           lines.push(
             'experts ' +
@@ -944,6 +967,36 @@
       lens.append(barRow(JSON.stringify(candidate.token.text), candidate.prob, pct(candidate.prob)));
     }
     dom.cellDetail.append(lens);
+
+    const wrote = [
+      ['attention', trace.attn_writes],
+      ['the MLP', trace.mlp_writes],
+    ].filter(function (part) {
+      return part[1] && part[1].length;
+    });
+    if (wrote.length) {
+      // The write lens: not the state, but what this layer added to it.
+      dom.cellDetail.append(
+        node('h3', null, 'what ' + (info ? 'layer ' + info.layer : 'this layer') + ' wrote · the tokens each write raised most')
+      );
+      const peak = wrote.reduce(function (max, part) {
+        return Math.max(max, part[1][0].standout || 0);
+      }, 0) || 1;
+      for (const part of wrote) {
+        const bars = node('div', 'bars');
+        bars.append(node('div', 'muted', part[0]));
+        for (const entry of part[1]) {
+          bars.append(
+            barRow(
+              JSON.stringify(entry.token.text),
+              entry.standout / peak,
+              '+' + fmt(entry.logit) + ' · ' + fmt(entry.standout) + '×'
+            )
+          );
+        }
+        dom.cellDetail.append(bars);
+      }
+    }
 
     dom.cellDetail.append(node('h3', null, 'output choices · what the model says after its last layer'));
     const said = node('div', 'bars');
@@ -1361,6 +1414,8 @@
           },
           chosenSettings()
         );
+    // The subtitles read what every layer wrote: ask for it where the model can say.
+    if (hasFeature('writes') && byId('subtitles-count').value !== 'off') body.lens = { writes: WRITES_TOP_K };
     state.answer = '';
     renderAnswer();
     setStatus('starting…');
@@ -1766,6 +1821,7 @@ renderModelName();
     scheduleFor: scheduleFor,
     refreshSchedule: refreshSchedule,
     chosenTokenId: chosenTokenId,
+    hasFeature: hasFeature,
     readStreamPayload: readStreamPayload,
     draw: flushDraw,
     // For web/views.js, the other views of the same data.

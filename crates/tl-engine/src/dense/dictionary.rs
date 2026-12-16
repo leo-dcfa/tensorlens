@@ -292,12 +292,7 @@ impl Dictionary {
         if let Some(index) = self.index.get() {
             return Ok(index);
         }
-        let mut texts = Vec::new();
-        for line in CORPUS.lines().filter(|line| !line.trim().is_empty()) {
-            let mut tokens = vec![model.spec.eos];
-            tokens.extend(tokenizer.encode(line)?);
-            texts.push(tokens);
-        }
+        let texts = corpus_texts(tokenizer, model.spec.eos, usize::MAX)?;
         // Per text, the features that fire on it with their strongest activation after the first token.
         let fired: Vec<Vec<(u32, f32)>> = texts
             .par_iter()
@@ -355,6 +350,27 @@ impl Dictionary {
         }
         Ok((examples, index.texts.len()))
     }
+}
+
+/// The built-in corpus as token ids, each text behind the end-of-text token a text starts with, up to the
+/// text that takes the count past `budget` tokens.
+pub(crate) fn corpus_texts(
+    tokenizer: &TokenizerFile,
+    eos: u32,
+    budget: usize,
+) -> Result<Vec<Vec<u32>>> {
+    let mut texts = Vec::new();
+    let mut count = 0usize;
+    for line in CORPUS.lines().filter(|line| !line.trim().is_empty()) {
+        if count >= budget {
+            break;
+        }
+        let mut tokens = vec![eos];
+        tokens.extend(tokenizer.encode(line)?);
+        count += tokens.len();
+        texts.push(tokens);
+    }
+    Ok(texts)
 }
 
 /// The dictionaries under `sae/` in a model's folder, by name. One that cannot be loaded is reported and

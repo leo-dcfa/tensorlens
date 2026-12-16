@@ -2408,3 +2408,124 @@ dialog#guide::backdrop {
     animation: none;
   }
 }
+
+/* Subtitles: the words each layer wrote into a token's stream. Attention is sky and the MLP violet, as
+   everywhere; a gold edge is a write that named the token that came next. */
+.subtitle-now {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-height: 46px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #0a0f18;
+}
+
+.subtitle-now .sub-token {
+  font: 500 20px var(--mono);
+  color: var(--teal);
+  text-shadow: 0 0 22px #56efe133;
+  white-space: pre;
+}
+
+.sub-arrow {
+  color: var(--muted);
+}
+
+.subtitles {
+  max-height: 340px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #0a0f18;
+}
+
+.sub-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 3px 10px;
+  border-left: 2px solid transparent;
+  cursor: pointer;
+}
+
+.sub-row + .sub-row {
+  border-top: 1px solid #141c28;
+}
+
+.sub-row:hover {
+  background: #101826;
+}
+
+.sub-row.on {
+  border-left-color: var(--teal);
+  background: #0f1d24;
+}
+
+.sub-row .sub-token {
+  flex: none;
+  width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  text-align: right;
+  font: 12.5px var(--mono);
+  color: var(--text);
+}
+
+.sub-row.prompt .sub-token {
+  color: var(--muted);
+}
+
+.sub-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+button.sub-word {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: #16202e;
+  font: 12.5px var(--mono);
+  white-space: pre;
+  cursor: pointer;
+}
+
+button.sub-word.attn {
+  color: var(--sky);
+}
+
+button.sub-word.mlp {
+  color: var(--violet);
+}
+
+button.sub-word.named {
+  border-color: var(--gold);
+}
+
+button.sub-word:hover {
+  background: #1e2b3d;
+}
+
+button.sub-word small {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+button.sub-word.large {
+  padding: 3px 10px;
+  font-size: 17px;
+}
+
+button.sub-word.large small {
+  font-size: 11px;
+}

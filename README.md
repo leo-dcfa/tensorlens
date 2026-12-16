@@ -10,8 +10,9 @@ stream, run the loop fewer times) without restarting anything.
 ![the model in 3D: a token travelling through Pythia-1.4b](docs/model3d.gif)
 
 > **Status: early.** The focus is interpretability research on small models, not serving every model. Pythia
-> (the default, fetched on first run) and GPT-2 run on the CPU with attention patterns, head ablation,
-> activation and path patching, attribution, probes, steering and sparse autoencoder features. Inkling 2 Mini runs on a CPU reference (about 3 tokens/s) or CUDA (about 50 tokens/s on
+> (the default, fetched on first run) and GPT-2 run on the CPU with subtitles (what each layer wrote, read
+> as words), attention patterns, head ablation, activation and path patching, attribution, probes, steering
+> and sparse autoencoder features. Inkling 2 Mini runs on a CPU reference (about 3 tokens/s) or CUDA (about 50 tokens/s on
 > an RTX 5090, 36 with the lens drawn for every layer visit). See "What works".
 
 ## See it
@@ -28,6 +29,14 @@ between plates are the residual stream. Under each plate is the logit lens. Besi
 what each layer wrote, the lens where the token is, and the next-token probabilities. Play, step, turn it, point
 at a plate, click to pin it everywhere else. Plain WebGL, no library. It is the first panel of the dashboard
 and the recording at the top of this page.
+
+**Subtitles: what was written, as words.** Under the 3D view, one row per token as the model reads or
+produces it, and on it the words its layers wrote into that token's stream: what each layer's attention and
+MLP added, read through the model's own output head. After "The Louvre is in the city of", the token " is"
+carries " museum" (written by attention in layer 16), " France" (17), " gallery" (18) and " Paris" (19),
+before the model says " Paris". A click on a word pins that token at the layer that wrote it.
+
+![subtitles: the words each layer of Pythia-1.4b wrote into every token](docs/subtitles.gif)
 
 **The lens, and what the model finally says.** Pin a token at a layer: the lens candidates are the state
 entering that layer, read early; the output choices under them are what the model says after its last layer.
@@ -106,6 +115,7 @@ select it, and the running engine compiles it and uses it from the next token.
 | `crates/tl-server` | OpenAI-compatible HTTP API, live lens WebSocket, intervention API, a mock engine |
 | `crates/tl-cli` | the `tensorlens` binary |
 | `web/` | the dashboard (plain HTML/JS, embedded in the binary, no network requests) |
+| `web/subtitles.js` | its subtitles panel: what each layer wrote into every token, as words |
 | `web/circuits.js` | its panels for attention, attribution, patching, the circuit graph, prompt sets, probes, steering and features |
 | `python/` | the Python client: traces and activations as numpy arrays, interventions, kernels |
 | `tools/demos` | how the recordings in this README are made |
@@ -151,6 +161,33 @@ Pythia, checked on an Apple M5 Max:
 
 The circuit tools, on Pythia and GPT-2 (checked on pythia-70m and pythia-160m):
 
+- **Subtitles (the write lens).** The logit lens reads the stream; this reads what one layer added to it.
+  With `"lens": {"writes": 4}` in a request (`lens.generate(..., writes=4)`, `generate --writes 4` on the
+  command line, and the dashboard by itself), every layer visit of every token comes with the tokens its
+  attention raised most and the tokens its MLP raised most, each with the logits the write added to it and
+  how far it stands out: that logit over the spread of what the write added across the whole vocabulary.
+  A write that is about a few tokens stands out; one that moves every logit a little does not, and that is
+  what the writes of different layers are ranked by.
+  - *How a write is read.* Like the stream by the final norm: centred, times the norm's gain, over the
+    spread of the stream leaving the layer, then through the unembedding. Only that division depends on
+    the rest of the stream, so a layer's two writes add up to the logit lens leaving the layer minus the
+    lens entering it (checked on a small GPT-2 to 1e-4 of the largest logit).
+  - *Over the usual write.* A sublayer adds much the same large vector on every token, and read as tokens
+    that vector hides the rest: the last MLP of pythia-1.4b "writes" the same three rare word pieces
+    everywhere. So a write is read as what it adds over that sublayer's mean write, measured once, the
+    first time it is needed, on 400 tokens of the built-in corpus (6 s on pythia-1.4b, 0.2 s on
+    pythia-70m). With that, the same MLP after "The capital of" writes " Guatem", " Nepal" and " Kazakh".
+  - *In the dashboard* the subtitles panel keeps, for each token, the few writes that stand out most and
+    shows them as words in the order the layers made them, blue from attention and violet from the MLP,
+    with a gold edge on a write that named the token that came next. Words only passes over tokens that
+    are punctuation, spaces or bytes. A click pins that token at that layer; the cell detail lists both
+    writes of the pinned cell.
+  - *What it shows.* On pythia-1.4b, "The capital of France is": at " is", attention in layer 14 writes
+    " city" and in layers 15 and 17 " French" and " France"; the first MLP writes "istic" and "ists"
+    after " capital" and "ians" and "ienne" after " Paris".
+  - *What it costs.* Two more passes over the vocabulary per layer, done as one product for all layers of
+    a token. pythia-1.4b generates 25 tokens/s with nothing read, 11 with the lens the dashboard asks for,
+    and 6.5 with the writes as well; pythia-70m 123, 79 and 50. The panel can switch it off.
 - **Attention patterns.** For every layer and head, how much each token read from each earlier token, kept for
   the last request (`GET /lens/attention`, `lens.attention(visit)` as `[head, query, source]`). Against
   transformers the weights agree to 1e-2 on Pythia (its streams are large, so a last-bit difference moves a
@@ -299,8 +336,14 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 - Special-token text typed inside a chat message is tokenised as control tokens.
 - Pythia and GPT-2 run on the CPU only (the GPU backend knows Inkling), and only their `matmul` kernel is a
   slot.
-- Attention patterns, head ablation, patching, attribution, prompt sets, probes, steering from a contrast,
-  path patching and features are for Pythia and GPT-2; Inkling refuses them. Attribution is the direct
+- The subtitles are a reading, not what the model means. A write shows only if it already looks like
+  output tokens: the early layers mostly do not, and pythia-70m hardly reads at all. The first token of a
+  text reads as noise, and so does a token the model treats as the start of one. What is written to be
+  read by a later layer in some other form is invisible here; sparse autoencoder features would name it,
+  and the panel does not use them yet. The usual write is measured on the plain model, so with an
+  intervention on, a write is still read over what the unchanged model usually writes.
+- Subtitles, attention patterns, head ablation, patching, attribution, prompt sets, probes, steering from a
+  contrast, path patching and features are for Pythia and GPT-2; Inkling refuses them. Attribution is the direct
   effect only.
 - The fetchable sparse autoencoders are for GPT-2 small only, and only the standard ReLU kind loads. The
   texts a feature "fires most on" come from 182 built-in sentences, which is thin for a rare feature.
@@ -328,6 +371,8 @@ The first roadmap is built: direct logit attribution, prompt sets, linear probes
 attribution patching, sparse autoencoder features and path patching, each with its view in the dashboard.
 What is not there yet:
 
+- Subtitles from sparse autoencoder features: for each feature that fires on a token, which layer's write
+  put it there, shown by the feature's name instead of by output tokens. That needs names for the features.
 - Autoencoders for the Pythia models, and kinds other than the standard ReLU one (JumpReLU, top-k,
   transcoders).
 - Path patching that tells a receiver's queries, keys and values apart, and MLPs as senders.
@@ -344,6 +389,7 @@ What is not there yet:
     ./target/release/tensorlens serve --model /path/to/Inkling-2-Mini
     ./target/release/tensorlens serve --model /path/to/Inkling-2-Mini --model pythia-160m   # choose in the dashboard
     ./target/release/tensorlens generate --model /path/to/Inkling-2-Mini "The capital of France is" --lens 3
+    ./target/release/tensorlens generate --model pythia-1.4b "The Eiffel Tower is in the city of" --writes 3   # what each layer wrote
     ./target/release/tensorlens serve --mock                               # the dashboard without a model
 
 It listens on this machine only, and nothing has to be set up: open the address in a browser. To use it from

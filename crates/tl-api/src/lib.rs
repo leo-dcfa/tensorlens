@@ -86,7 +86,8 @@ pub struct ModelInfo {
     pub chat: bool,
     /// What this engine can do beyond the three sites: `"attention"` (attention patterns can be read),
     /// `"heads"` (a head can be scaled or ablated), `"patch"` (activations can be patched, and a patching
-    /// sweep run between two prompts), `"logits"` (logits of the last request can be read).
+    /// sweep run between two prompts), `"logits"` (logits of the last request can be read), `"writes"`
+    /// (the write lens: what each sublayer wrote, read as tokens).
     #[serde(default)]
     pub features: Vec<String>,
     /// The sparse autoencoders loaded for this model.
@@ -129,6 +130,19 @@ pub struct Candidate {
     pub prob: f32,
 }
 
+/// A token that a write pushes, with how much the write raises it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Written {
+    pub token: TokenInfo,
+    /// What the write adds to this token's logit, over what it adds to the average token of the
+    /// vocabulary (a shift of every logit alike changes no probability).
+    pub logit: f32,
+    /// `logit` in units of the spread of what the write adds across the vocabulary: how far this token
+    /// stands out from the rest. A write that is about a few tokens scores high, one that moves every
+    /// logit a little does not, so this is the number to rank the writes of different layers by.
+    pub standout: f32,
+}
+
 /// What one visit did to one token position.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VisitTrace {
@@ -144,6 +158,17 @@ pub struct VisitTrace {
     /// Logit lens: the model's final norm and unembedding applied to the residual stream entering this visit.
     /// Empty unless the request asked for it ([`LensOptions::logit_lens_top_k`]).
     pub lens: Vec<Candidate>,
+    /// The write lens: the tokens the attention sublayer's contribution raises most, strongest first.
+    /// The contribution is read through the final norm's gain and the unembedding, at the scale the
+    /// final norm would give the stream leaving this visit, and as what it adds over what this
+    /// sublayer writes on an average token (which is large, the same everywhere, and would hide the
+    /// rest). Empty unless the request asked for it ([`LensOptions::write_lens_top_k`]) and the engine
+    /// lists `"writes"` among its features, and for a sublayer that wrote nothing.
+    #[serde(default)]
+    pub attn_writes: Vec<Written>,
+    /// The same for the MLP sublayer's contribution.
+    #[serde(default)]
+    pub mlp_writes: Vec<Written>,
     /// True when an active intervention changed something in this visit for this token.
     pub intervened: bool,
 }
@@ -206,6 +231,9 @@ pub struct LensOptions {
     pub logit_lens_top_k: u8,
     /// Candidates in the real next-token distribution.
     pub next_top_k: u8,
+    /// Tokens per sublayer for the write lens ([`VisitTrace::attn_writes`]); 0 turns it off. It costs
+    /// two more vocabulary products per visit.
+    pub write_lens_top_k: u8,
 }
 
 impl Default for LensOptions {
@@ -214,6 +242,7 @@ impl Default for LensOptions {
             trace_prompt: true,
             logit_lens_top_k: 3,
             next_top_k: 5,
+            write_lens_top_k: 0,
         }
     }
 }

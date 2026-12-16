@@ -107,6 +107,37 @@ class Run:
         cell = self._events[position]["visits"][visit]["lens"]
         return [(candidate["token"]["text"], candidate["prob"]) for candidate in cell]
 
+    def writes(self, position: int, visit: int) -> Dict[str, List[Tuple[str, float, float]]]:
+        """The write lens at one cell: the tokens this visit's attention and MLP raised most.
+
+        ``{"attention": [(token, logit, standout), ...], "mlp": [...]}``, strongest first. ``logit`` is
+        what the write added to the token's logit over what it added to the average token; ``standout`` is
+        that in units of the write's spread across the vocabulary, which is what to compare the writes of
+        different layers by. Empty unless the request asked for ``writes``.
+        """
+        cell = self._events[position]["visits"][visit]
+        read = lambda part: [(w["token"]["text"], w["logit"], w["standout"]) for w in cell.get(part, [])]
+        return {"attention": read("attn_writes"), "mlp": read("mlp_writes")}
+
+    def subtitles(self, count: int = 4) -> List[List[Tuple[int, str, str, float]]]:
+        """For each traced position, the ``count`` writes that stand out most, in the order they were made.
+
+        Each is ``(visit, "attention" or "mlp", token, standout)`` with the token the write raised most.
+        This is what the dashboard's subtitles panel shows: the residual stream of each token read as the
+        words written into it. Needs a request with ``writes``.
+        """
+        out = []
+        for event in self._events:
+            found = []
+            for v, visit in enumerate(event["visits"]):
+                for part, name in (("attn_writes", "attention"), ("mlp_writes", "mlp")):
+                    written = visit.get(part) or []
+                    if written:
+                        found.append((v, name, written[0]["token"]["text"], written[0]["standout"]))
+            found.sort(key=lambda write: -write[3])
+            out.append(sorted(found[:count], key=lambda write: (write[0], write[1])))
+        return out
+
     def next(self, position: int) -> Candidates:
         """The model's real next-token candidates after ``position``."""
         return [(c["token"]["text"], c["prob"]) for c in self._events[position]["next"]]

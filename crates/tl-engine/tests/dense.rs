@@ -375,6 +375,7 @@ fn run(engine: &DenseEngine, prompt: &str, max_new_tokens: u32) -> (String, Vec<
             trace_prompt: true,
             logit_lens_top_k: 3,
             next_top_k: 5,
+            write_lens_top_k: 4,
         },
     };
     let mut events = Vec::new();
@@ -418,6 +419,36 @@ fn the_engine_traces_steers_and_reads_back() {
             assert!(visit.resid_norm > 0.0 && visit.attn_norm > 0.0 && visit.mlp_norm > 0.0);
             assert!(visit.experts.is_empty() && !visit.intervened);
             assert_eq!(visit.lens.len(), 3);
+            // The write lens: four tokens for each sublayer, the one that stands out most first.
+            for written in [&visit.attn_writes, &visit.mlp_writes] {
+                assert_eq!(written.len(), 4);
+                assert!(written
+                    .iter()
+                    .all(|token| token.logit > 0.0 && token.standout > 0.0));
+                assert!(written
+                    .windows(2)
+                    .all(|pair| pair[0].logit >= pair[1].logit));
+            }
+        }
+    }
+    assert!(info.features.iter().any(|feature| feature == "writes"));
+    // A token reads the same whether it came in with the prompt (many positions at once) or was
+    // generated (one at a time on the cache).
+    let (_, reread) = run(&engine, &format!("{prompt}{plain}"), 1);
+    for position in [5, 9, 12] {
+        let (LensEvent::Token { visits: once, .. }, LensEvent::Token { visits: again, .. }) =
+            (&events[position], &reread[position])
+        else {
+            unreachable!()
+        };
+        for (once, again) in once.iter().zip(again) {
+            for (once, again) in [
+                (&once.attn_writes, &again.attn_writes),
+                (&once.mlp_writes, &again.mlp_writes),
+            ] {
+                assert_eq!(once[0].token, again[0].token, "position {position}");
+                assert!((once[0].logit - again[0].logit).abs() < 2e-2 * once[0].logit);
+            }
         }
     }
     let LensEvent::Token { phase, .. } = &events[5] else {
@@ -481,6 +512,10 @@ fn the_engine_traces_steers_and_reads_back() {
     };
     assert_eq!(visits[1].mlp_norm, 0.0);
     assert!(visits[0].mlp_norm > 0.0);
+    // An MLP that wrote nothing reads as nothing, not as the absence of what it usually writes.
+    assert!(visits[1].mlp_writes.is_empty());
+    assert_eq!(visits[1].attn_writes.len(), 4);
+    assert_eq!(visits[0].mlp_writes.len(), 4);
     engine.clear_interventions();
 
     // What this model cannot do is refused, not ignored.

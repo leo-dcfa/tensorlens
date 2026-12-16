@@ -4,6 +4,7 @@
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use anyhow::Result as AnyResult;
 use parking_lot::Mutex;
@@ -20,7 +21,7 @@ use crate::dense::capture;
 use crate::dense::changes::{self, LayerChange, Sizes};
 use crate::dense::dictionary::{self, Dictionary};
 use crate::dense::grad;
-use crate::dense::model::{DenseModel, DenseState, Forward};
+use crate::dense::model::{DenseModel, DenseState, Forward, WriteBaseline, WrittenToken};
 use crate::dense::patch;
 use crate::dense::path;
 use crate::engine::{EngineOptions, MAX_STORED_POSITIONS};
@@ -37,6 +38,9 @@ pub const MAX_ATTENTION_BYTES: usize = 256 * 1024 * 1024;
 
 /// The most attention weights handed over in one read (a whole pattern of 1024 positions and 16 heads).
 pub const MAX_PATTERN_VALUES: usize = 16 * 1024 * 1024;
+
+/// How many tokens of the built-in corpus the write lens's baseline is measured on.
+const WRITE_BASELINE_TOKENS: usize = 400;
 
 /// What a request leaves readable besides its sites: its attention weights and its final states.
 struct Extras {
@@ -120,6 +124,9 @@ pub struct DenseEngine {
     stored_positions: usize,
     /// The sparse autoencoders found under `sae/` in the model's folder.
     dictionaries: Vec<Dictionary>,
+    /// What each sublayer writes on average, measured on the built-in corpus the first time the write
+    /// lens is asked for. `None` when it could not be measured.
+    write_baseline: OnceLock<Option<WriteBaseline>>,
     state: Mutex<EngineState>,
     next_id: AtomicU64,
 }
@@ -166,6 +173,7 @@ impl DenseEngine {
             tokenizer,
             name,
             stored_positions,
+            write_baseline: OnceLock::new(),
             state: Mutex::new(EngineState::default()),
             next_id: AtomicU64::new(1),
         })
@@ -178,6 +186,36 @@ impl DenseEngine {
 
     pub fn tokenizer(&self) -> &TokenizerFile {
         &self.tokenizer
+    }
+
+    /// What each sublayer writes on average over the built-in corpus, measured on first use.
+    fn write_baseline(&self) -> Option<&WriteBaseline> {
+        self.write_baseline
+            .get_or_init(|| {
+                let started = std::time::Instant::now();
+                let texts = dictionary::corpus_texts(
+                    &self.tokenizer,
+                    self.model.spec.eos,
+                    WRITE_BASELINE_TOKENS,
+                );
+                match texts.and_then(|texts| self.model.write_baseline(&texts)) {
+                    Ok(baseline) => {
+                        tracing::info!(
+                            "measured what each sublayer usually writes on {} tokens in {:.1} s",
+                            baseline.tokens,
+                            started.elapsed().as_secs_f32()
+                        );
+                        Some(baseline)
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "the write lens reads whole writes: no baseline ({error:#})"
+                        );
+                        None
+                    }
+                }
+            })
+            .as_ref()
     }
 
     /// One visit per layer, in order.
@@ -421,6 +459,18 @@ impl Driver for DenseDriver<'_> {
         self.engine.model.lens(residuals, rows, top)
     }
 
+    fn writes(
+        &mut self,
+        output: &ForwardOutput,
+        rows: usize,
+        top: usize,
+    ) -> Vec<Vec<[Vec<WrittenToken>; 2]>> {
+        let baseline = self.engine.write_baseline();
+        self.engine
+            .model
+            .write_lens(&output.visits, baseline, rows, top)
+    }
+
     fn finished(&mut self, last: Option<LastRequest>) {
         let mut state = self.engine.state.lock();
         state.last = last;
@@ -455,6 +505,7 @@ impl Engine for DenseEngine {
                 "capture",
                 "patch_estimate",
                 "path",
+                "writes",
             ]
             .map(str::to_string)
             .to_vec(),

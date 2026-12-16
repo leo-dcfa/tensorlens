@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tl_api::{
     ActiveIntervention, Candidate, ChatMessage, Engine, EngineError, ExpertHit, FinishReason,
-    GenerateRequest, GenerateSummary, Intervention, KernelSlot, LensEvent, ModelInfo, PassFilter,
-    Result, Site, SteerDirection, TensorInfo, TensorStats, TokenInfo, TokenPhase, VisitInfo,
-    VisitStage, VisitTrace,
+    GenerateRequest, GenerateSummary, Intervention, KernelSlot, LensEvent, LensOptions, ModelInfo,
+    PassFilter, Result, Site, SteerDirection, TensorInfo, TensorStats, TokenInfo, TokenPhase,
+    VisitInfo, VisitStage, VisitTrace, Written,
 };
 
 /// Width of the residual stream.
@@ -207,7 +207,7 @@ fn build_info() -> ModelInfo {
             default: "high".to_string(),
         }],
         chat: true,
-        features: Vec::new(),
+        features: vec!["writes".to_string()],
         dictionaries: Vec::new(),
     }
 }
@@ -373,7 +373,7 @@ impl MockEngine {
         &self,
         context: &TraceContext<'_>,
         visit: &VisitInfo,
-        top_k: u8,
+        lens: &LensOptions,
         next_id: u32,
     ) -> VisitTrace {
         let visits = context.visits.len();
@@ -443,9 +443,44 @@ impl MockEngine {
             attn_norm,
             mlp_norm,
             experts: self.route(visit, context.interventions, &mut rng),
-            lens: self.lens(&mut rng, visit, visits, next_id, top_k),
+            lens: self.lens(&mut rng, visit, visits, next_id, lens.logit_lens_top_k),
+            attn_writes: self.writes(&mut rng, depth, next_id, lens.write_lens_top_k, 0),
+            mlp_writes: self.writes(&mut rng, depth, next_id, lens.write_lens_top_k, 5),
             intervened,
         }
+    }
+
+    /// The write lens of one sublayer: decoys early, and from the middle of the model on the token the
+    /// model picks, written harder the deeper the visit. `offset` gives the two sublayers different decoys.
+    fn writes(
+        &self,
+        rng: &mut Rng,
+        depth: f32,
+        next_id: u32,
+        top_k: u8,
+        offset: usize,
+    ) -> Vec<Written> {
+        let mut written: Vec<Written> = (0..(top_k as usize).min(DECOYS.len()))
+            .map(|index| {
+                let logit = 0.4 + 1.6 * rng.unit();
+                Written {
+                    token: self.token_info(self.piece_id(DECOYS[(index + offset) % DECOYS.len()])),
+                    logit,
+                    standout: 2.5 * logit,
+                }
+            })
+            .collect();
+        if depth > 0.5 {
+            let logit = 2.0 + 9.0 * (depth - 0.5) * (0.6 + 0.8 * rng.unit());
+            written.push(Written {
+                token: self.token_info(next_id),
+                logit,
+                standout: 2.5 * logit,
+            });
+        }
+        written.sort_by(|a, b| b.logit.total_cmp(&a.logit));
+        written.truncate(top_k as usize);
+        written
     }
 
     /// Pick `EXPERTS_PER_TOKEN` distinct experts, never one ablated for this layer and pass.
@@ -574,11 +609,16 @@ impl MockEngine {
         candidates
     }
 
-    fn traces(&self, context: &TraceContext<'_>, top_k: u8, next_id: u32) -> Vec<VisitTrace> {
+    fn traces(
+        &self,
+        context: &TraceContext<'_>,
+        lens: &LensOptions,
+        next_id: u32,
+    ) -> Vec<VisitTrace> {
         context
             .visits
             .iter()
-            .map(|visit| self.trace(context, visit, top_k, next_id))
+            .map(|visit| self.trace(context, visit, lens, next_id))
             .collect()
     }
 }
@@ -742,7 +782,7 @@ impl Engine for MockEngine {
                     position: index as u32,
                     phase: TokenPhase::Prompt,
                     token: token.clone(),
-                    visits: self.traces(&context, request.lens.logit_lens_top_k, following),
+                    visits: self.traces(&context, &request.lens, following),
                     next: self.next_candidates(
                         seed,
                         index as u32,
@@ -779,7 +819,7 @@ impl Engine for MockEngine {
                 position: position as u32,
                 phase: TokenPhase::Generated,
                 token: self.token_info(*id),
-                visits: self.traces(&context, request.lens.logit_lens_top_k, following),
+                visits: self.traces(&context, &request.lens, following),
                 next: self.next_candidates(
                     seed,
                     position as u32,

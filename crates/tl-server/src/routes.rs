@@ -22,6 +22,7 @@ use tokio_stream::wrappers::BroadcastStream;
 const INDEX_HTML: &str = include_str!("../../../web/index.html");
 const APP_JS: &str = include_str!("../../../web/app.js");
 const VIEWS_JS: &str = include_str!("../../../web/views.js");
+const SUBTITLES_JS: &str = include_str!("../../../web/subtitles.js");
 const CIRCUITS_JS: &str = include_str!("../../../web/circuits.js");
 const MODEL3D_JS: &str = include_str!("../../../web/model3d.js");
 const ATLAS_JS: &str = include_str!("../../../web/atlas.js");
@@ -873,6 +874,10 @@ pub(crate) async fn app_js() -> Response {
 
 pub(crate) async fn views_js() -> Response {
     asset("application/javascript; charset=utf-8", VIEWS_JS)
+}
+
+pub(crate) async fn subtitles_js() -> Response {
+    asset("application/javascript; charset=utf-8", SUBTITLES_JS)
 }
 
 pub(crate) async fn circuits_js() -> Response {

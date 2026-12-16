@@ -120,6 +120,40 @@
     </div>
   </section>
 
+  <section class="panel" id="subtitles-panel" data-guide="subtitles" hidden>
+    <div class="row controls">
+      <strong><span class="tip" tabindex="0" data-tip="The residual stream read as text. Every layer adds something to a token&#x27;s stream, once from attention and once from the MLP. Here each of those writes is read through the model&#x27;s own output head: the words are the tokens that write raised most.
+
+One row per token, as the model reads or produces it. The words are the writes that are most sharply about a few tokens, in the order the layers made them. Blue came from attention (moved in from other tokens), violet from the MLP (recalled from the weights). A gold edge marks a write that named the token that came next. The number is the layer.
+
+A write is read over what that layer writes on an average token, which is large, the same everywhere and says nothing about this token. Words only hides writes that stand for punctuation, spaces or word pieces the model hardly ever saw.
+
+Reading the writes costs two more passes over the vocabulary per layer, which about halves the speed of a large model: off leaves them out of the next request.
+
+Click a word to pin that token at that layer everywhere else. Take the words as a reading, not as what the model means: a write only shows here if it already looks like output tokens, and the early layers mostly do not. The first token of a text reads poorly.">subtitles</span></strong>
+      <span id="subtitles-title" class="muted"></span>
+      <span class="grow"></span>
+      <label>per token
+        <select id="subtitles-count" data-segmented aria-label="words per token">
+          <option value="off">off</option>
+          <option value="2">2</option>
+          <option value="4" selected>4</option>
+          <option value="8">8</option>
+        </select>
+      </label>
+      <label>written by
+        <select id="subtitles-part" data-segmented aria-label="written by">
+          <option value="both">both</option>
+          <option value="attn">attention</option>
+          <option value="mlp">MLP</option>
+        </select>
+      </label>
+      <label class="check"><input id="subtitles-words" type="checkbox" checked> words only</label>
+    </div>
+    <div id="subtitles-now" class="subtitle-now" aria-live="polite"></div>
+    <div id="subtitles-list" class="subtitles" aria-label="What was written into each token's stream"></div>
+  </section>
+
   <section class="panel" data-guide="flow">
     <div class="row controls">
       <strong>token flow</strong>
@@ -532,6 +566,7 @@ Layer numbers match the row labels of the token flow. Sites: resid_pre is the st
 <div id="view-tip" class="tip-box" hidden></div>
 <script src="/app.js"></script>
 <script src="/views.js"></script>
+<script src="/subtitles.js"></script>
 <script src="/circuits.js"></script>
 <script src="/model3d.js"></script>
 <script src="/atlas.js"></script>

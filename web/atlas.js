@@ -195,6 +195,13 @@
       ],
       fact: 'Left and right step through layers, up and down through tokens, space plays.',
     },
+    subtitles: {
+      title: 'Subtitles',
+      tone: 'gold',
+      lead: 'What the layers wrote into each token, as words. Where the lens reads the stream itself, this reads what each layer added to it.',
+      body: [],
+      fact: 'On pythia-1.4b, "The Eiffel Tower is in the city of" has attention in layers 15 to 19 write France, tower and Paris into the tokens that follow the name.',
+    },
     stream: {
       title: 'Stream',
       tone: 'teal',
@@ -237,6 +244,7 @@
 
   const TOUR = [
     { topic: 'model3d', title: 'Run a prompt', text: 'Type a prompt and press Generate. The 3D view under it plays each token through the layers, left to right. Pause it, step it, and read the lens under the plates to see the answer form.' },
+    { topic: 'subtitles', title: 'Read what was written', text: 'On Pythia and GPT-2 the subtitles under the 3D view name what each layer wrote into every token, as the words that write pushes the model towards.' },
     { topic: 'flow', title: 'See every token at once', text: 'Under the 3D view, the token flow has one column per token and one row per layer, coloured as the model reads and writes.' },
     { topic: 'flow', title: 'Pin a cell', text: 'Click any cell of the token flow, or a plate in 3D. The panels below switch to that token at that layer.' },
     { topic: 'cell', title: 'Read the lens', text: 'The cell detail shows what the model would say at every layer of that token’s path, and where the final answer first takes the lead.' },
@@ -253,6 +261,7 @@
     ['MLP', 'The per-token feed-forward block of a layer: widen, apply a nonlinearity, narrow, write back.'],
     ['Expert', 'In a mixture of experts, one of many small MLPs; a router picks a few for each token.'],
     ['Logit lens', 'Reading an intermediate stream through the model’s own output head, as if it stopped at that layer.'],
+    ['Write lens', 'Reading what one layer’s attention or MLP added to the stream through the output head: the tokens that write raises most.'],
     ['Norm', 'The length of a vector. Big norms mean a part wrote a lot; they say nothing yet about what it wrote.'],
     ['Ablation', 'Switching a part off (a head, an expert, a neuron) to see what it was doing.'],
     ['Steering', 'Adding a direction to the stream to push the model towards a word or a concept.'],

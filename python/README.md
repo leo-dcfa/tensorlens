@@ -26,6 +26,10 @@ run.lens(position=4, visit=47)            # [(' Paris', 0.62), (' the', 0.06), .
 run.lens_prob()                           # [position, visit] probability of the token that came next
 run.decided_at()                          # first visit whose top lens candidate is the next token
 
+run = lens.generate("The Eiffel Tower is in the city of", max_tokens=1, writes=4)   # Pythia and GPT-2
+run.writes(position=5, visit=17)          # {'attention': [(' France', 2.7, 16.5), ...], 'mlp': [...]}
+run.subtitles()                           # per token, the writes that stand out most, in layer order
+
 lens.activation(visit=20, position=4)     # any activation of the last request: float32 [hidden_size]
 lens.activations(position=4)              # [visit, hidden_size]
 ```

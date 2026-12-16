@@ -11,9 +11,10 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use tl_api::{
     Candidate, EngineError, ExpertHit, FinishReason, GenerateRequest, GenerateSummary, LensEvent,
-    Result, Sampling, Site, TokenInfo, TokenPhase, VisitInfo, VisitTrace,
+    Result, Sampling, Site, TokenInfo, TokenPhase, VisitInfo, VisitTrace, Written,
 };
 
+use crate::dense::model::WrittenToken;
 use crate::engine::PROMPT_CHUNK;
 use crate::inkling::lens;
 use crate::inkling::model::ForwardOutput;
@@ -63,6 +64,17 @@ pub(crate) trait Driver {
         rows: usize,
         top: usize,
     ) -> Vec<Vec<Vec<lens::LensCandidate>>>;
+
+    /// The write lens of the `rows` positions a forward produced: `[position][visit]`, the `top` tokens
+    /// attention raised most and then the MLP's. Empty for a model that has no write lens.
+    fn writes(
+        &mut self,
+        _output: &ForwardOutput,
+        _rows: usize,
+        _top: usize,
+    ) -> Vec<Vec<[Vec<WrittenToken>; 2]>> {
+        Vec::new()
+    }
 
     /// Called once when the request has run to its end, with the activations it leaves readable.
     fn finished(&mut self, last: Option<LastRequest>);
@@ -133,6 +145,10 @@ pub(crate) fn run(
     let tracing_prompt = request.lens.trace_prompt;
     let lens_top = request.lens.logit_lens_top_k as usize;
     let next_top = request.lens.next_top_k as usize;
+    let tops = Tops {
+        lens: lens_top,
+        writes: request.lens.write_lens_top_k as usize,
+    };
     let started = std::time::Instant::now();
     // 1. Read the prompt, in chunks, emitting a traced position when asked for prompt tracing.
     let mut logits: Option<Vec<f32>> = None;
@@ -143,7 +159,7 @@ pub(crate) fn run(
         let output = driver.forward(chunk).map_err(internal)?;
         let rows = chunk.len();
         if tracing_prompt {
-            let traces = traces(driver, shape, &output, rows, lens_top);
+            let traces = traces(driver, shape, &output, rows, tops);
             for (position, visits) in traces.into_iter().enumerate() {
                 let event = LensEvent::Token {
                     request_id: request.request_id.clone(),
@@ -195,7 +211,7 @@ pub(crate) fn run(
         storage.push(&output, position)?;
         let row = &output.logits[..vocabulary];
         finite(row)?;
-        let traces = traces(driver, shape, &output, 1, lens_top);
+        let traces = traces(driver, shape, &output, 1, tops);
         let event = LensEvent::Token {
             request_id: request.request_id.clone(),
             position: position as u32,
@@ -242,14 +258,42 @@ pub(crate) fn run(
     Ok(summary)
 }
 
+/// How many tokens a request wants from each reading of a visit.
+#[derive(Clone, Copy)]
+struct Tops {
+    /// Candidates of the logit lens.
+    lens: usize,
+    /// Tokens per sublayer of the write lens.
+    writes: usize,
+}
+
 /// The per-visit traces of the `rows` positions a forward produced.
 fn traces(
     driver: &mut dyn Driver,
     shape: &Shape<'_>,
     output: &ForwardOutput,
     rows: usize,
-    lens_top: usize,
+    tops: Tops,
 ) -> Vec<Vec<VisitTrace>> {
+    let lens_top = tops.lens;
+    let written = if tops.writes > 0 {
+        driver.writes(output, rows, tops.writes)
+    } else {
+        Vec::new()
+    };
+    let named = |tokens: &[WrittenToken]| -> Vec<Written> {
+        tokens
+            .iter()
+            .map(|written| Written {
+                token: TokenInfo {
+                    id: written.id,
+                    text: shape.tokenizer.piece(written.id),
+                },
+                logit: written.logit,
+                standout: written.standout,
+            })
+            .collect()
+    };
     let lens_candidates = if lens_top > 0 {
         let residuals: Vec<Vec<f32>> = output
             .visits
@@ -279,6 +323,11 @@ fn traces(
                         .collect()
                 })
                 .unwrap_or_default();
+            let [attn_writes, mlp_writes] = written
+                .get(position)
+                .and_then(|visits| visits.get(visit))
+                .map(|[attention, mlp]| [named(attention), named(mlp)])
+                .unwrap_or_default();
             row_traces.push(VisitTrace {
                 visit: shape
                     .visits
@@ -304,6 +353,8 @@ fn traces(
                     })
                     .unwrap_or_default(),
                 lens,
+                attn_writes,
+                mlp_writes,
                 intervened: record.intervened.get(position).copied().unwrap_or(false),
             });
         }

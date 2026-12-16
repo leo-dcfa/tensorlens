@@ -71,6 +71,27 @@ class ClientTest(unittest.TestCase):
         self.assertFalse(run.generated[0])
         self.assertTrue(run.generated[-1])
 
+    def test_the_write_lens_comes_when_asked_for(self):
+        visits = len(self.lens.visits)
+        plain = self.lens.generate("hello world", max_tokens=2)
+        self.assertEqual(plain.writes(0, 0), {"attention": [], "mlp": []})
+        self.assertEqual(plain.subtitles(), [[] for _ in range(len(plain))])
+        run = self.lens.generate("hello world", max_tokens=3, writes=2)
+        cell = run.writes(len(run) - 1, visits - 1)
+        for part in ("attention", "mlp"):
+            self.assertEqual(len(cell[part]), 2)
+            token, logit, standout = cell[part][0]
+            self.assertIsInstance(token, str)
+            self.assertGreater(logit, 0)
+            self.assertGreaterEqual(standout, cell[part][1][2])
+        subtitles = run.subtitles(count=3)
+        self.assertEqual(len(subtitles), len(run))
+        for writes in subtitles:
+            self.assertEqual(len(writes), 3)
+            # In the order the model made them.
+            self.assertEqual([write[0] for write in writes], sorted(write[0] for write in writes))
+            self.assertTrue(all(write[1] in ("attention", "mlp") for write in writes))
+
     def test_the_prompt_can_be_left_untraced_and_chat_is_templated(self):
         run = self.lens.chat("hi", max_tokens=4, trace_prompt=False, lens_top_k=0)
         self.assertTrue(run.generated.all())
@@ -169,7 +190,7 @@ class ClientTest(unittest.TestCase):
         self.assertIsNone(caught.exception.status)
 
     def test_what_the_engine_lacks_is_refused(self):
-        self.assertEqual(self.lens.info["features"], [])
+        self.assertEqual(self.lens.info["features"], ["writes"])
         for call in (
             lambda: self.lens.attention(0),
             lambda: self.lens.logits(0, [1, 2]),

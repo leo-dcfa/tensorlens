@@ -153,6 +153,32 @@ pub struct Forward {
     pub attention: Vec<AttentionRecord>,
 }
 
+/// How many rows of the write lens share one vocabulary product.
+const WRITE_PANEL_ROWS: usize = 96;
+
+/// What each layer's attention and MLP write whatever the token: their mean contribution over some
+/// texts. A sublayer writes much the same large vector on every token, and read as tokens that vector
+/// drowns what the sublayer wrote for this token in particular; the write lens reads a write over it.
+#[derive(Debug, Clone)]
+pub struct WriteBaseline {
+    /// Per layer, the mean attention write and the mean MLP write, each `hidden` long.
+    pub layers: Vec<[Vec<f32>; 2]>,
+    /// How many tokens the means are over.
+    pub tokens: usize,
+}
+
+/// A token of the write lens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WrittenToken {
+    pub id: u32,
+    /// What the write adds to the token's logit, over what it adds to the average token.
+    pub logit: f32,
+    /// `logit` in units of the spread of what the write adds across the vocabulary: how far this
+    /// token stands out from the rest. A write that is about a few tokens scores high; one that moves
+    /// every logit a little does not.
+    pub standout: f32,
+}
+
 /// A loaded dense model.
 pub struct DenseModel {
     pub spec: Spec,
@@ -569,6 +595,189 @@ impl DenseModel {
         out
     }
 
+    /// One position's two writes at one recorded layer as the final norm would hand them to the
+    /// unembedding: `2 x hidden`, attention's row then the MLP's.
+    ///
+    /// The final norm centres the stream, divides it by its spread and multiplies by a gain. A write is
+    /// read the same way, with the spread of the stream leaving the layer (the stream plus both writes):
+    /// its centred values times the gain, over that spread. Only the division depends on the rest of the
+    /// stream, so the two writes of a layer add up to the logit lens leaving the layer minus the lens
+    /// entering it, taken at the leaving stream's spread.
+    ///
+    /// With a `usual` write (see [`WriteBaseline`]) each row is the write minus the usual one.
+    fn write_rows(
+        &self,
+        record: &VisitRecord,
+        usual: Option<&[Vec<f32>; 2]>,
+        position: usize,
+        rows: &mut Vec<f32>,
+    ) {
+        let width = self.spec.hidden;
+        let at = position * width..(position + 1) * width;
+        let stream = &record.resid_pre[at.clone()];
+        let writes = [&record.attn_out[at.clone()], &record.mlp_out[at]];
+        let mean = |values: &mut dyn Iterator<Item = f32>| values.sum::<f32>() / width as f32;
+        let leaving = |index: usize| stream[index] + writes[0][index] + writes[1][index];
+        let centre = mean(&mut (0..width).map(leaving));
+        let variance = mean(&mut (0..width).map(|index| (leaving(index) - centre).powi(2)));
+        let scale = 1.0 / (variance + self.spec.eps).sqrt();
+        for (part, write) in writes.into_iter().enumerate() {
+            // A sublayer that wrote nothing here (switched off, say) reads as nothing, not as the
+            // absence of its usual write.
+            let usual = usual
+                .map(|usual| usual[part].as_slice())
+                .filter(|_| write.iter().any(|value| *value != 0.0));
+            let value = |index: usize| write[index] - usual.map_or(0.0, |usual| usual[index]);
+            let centre = mean(&mut (0..width).map(value));
+            let gain = &self.final_norm.weight;
+            rows.extend((0..width).map(|index| (value(index) - centre) * gain[index] * scale));
+        }
+    }
+
+    /// Rows for the unembedding (`count x hidden`) to logits, each row centred over the vocabulary: a
+    /// shift of every logit alike changes no probability.
+    fn centred_logits(&self, rows: &[f32], count: usize) -> Vec<f32> {
+        let mut logits = self.unembedding().matmul_nt(rows, count);
+        logits
+            .par_chunks_mut(self.spec.vocabulary)
+            .for_each(|logits| {
+                let centre = logits.iter().sum::<f32>() / logits.len() as f32;
+                for value in logits.iter_mut() {
+                    *value -= centre;
+                }
+            });
+        logits
+    }
+
+    /// What the attention and the MLP of one recorded layer add to every logit at one position:
+    /// `2 x vocabulary`, attention's row first (see [`Self::write_rows`]).
+    pub fn write_logits(
+        &self,
+        record: &VisitRecord,
+        usual: Option<&[Vec<f32>; 2]>,
+        position: usize,
+    ) -> Vec<f32> {
+        let mut rows = Vec::with_capacity(2 * self.spec.hidden);
+        self.write_rows(record, usual, position, &mut rows);
+        self.centred_logits(&rows, 2)
+    }
+
+    /// The write lens: the `top` tokens each layer's attention and MLP raise most at each of `rows`
+    /// positions, with what they add to each token's logit. The answer is `[position][layer]`,
+    /// attention's tokens then the MLP's; a sublayer that wrote nothing has none.
+    ///
+    /// With a `baseline`, a write is read as what it adds over the layer's usual write.
+    pub fn write_lens(
+        &self,
+        visits: &[VisitRecord],
+        baseline: Option<&WriteBaseline>,
+        rows: usize,
+        top: usize,
+    ) -> Vec<Vec<[Vec<WrittenToken>; 2]>> {
+        let width = self.spec.hidden;
+        let vocabulary = self.spec.vocabulary;
+        let per_position = 2 * visits.len();
+        if per_position == 0 {
+            return vec![Vec::new(); rows];
+        }
+        // One vocabulary product for all the layers of a few positions: the blocked product is many
+        // times faster on a wide panel than on two rows at a time.
+        let step = (WRITE_PANEL_ROWS / per_position).max(1);
+        let mut out = Vec::with_capacity(rows);
+        for first in (0..rows).step_by(step) {
+            let positions = step.min(rows - first);
+            let mut panel = Vec::with_capacity(positions * per_position * width);
+            for position in first..first + positions {
+                for (layer, record) in visits.iter().enumerate() {
+                    let usual = baseline.and_then(|baseline| baseline.layers.get(layer));
+                    self.write_rows(record, usual, position, &mut panel);
+                }
+            }
+            let logits = self.centred_logits(&panel, positions * per_position);
+            let mut picked = logits
+                .par_chunks(vocabulary)
+                .map(|row| {
+                    // The row is centred, so its root mean square is its spread over the vocabulary.
+                    let spread = (row.iter().map(|value| value * value).sum::<f32>()
+                        / row.len() as f32)
+                        .sqrt();
+                    if spread == 0.0 {
+                        // Nothing was written (a sublayer switched off, say).
+                        return Vec::new();
+                    }
+                    lens::top_k_ids(row, top)
+                        .into_iter()
+                        .map(|(id, logit)| WrittenToken {
+                            id,
+                            logit,
+                            standout: logit / spread,
+                        })
+                        .collect()
+                })
+                .collect::<Vec<Vec<WrittenToken>>>()
+                .into_iter();
+            for _ in 0..positions {
+                out.push(
+                    (0..visits.len())
+                        .map(|_| [picked.next().unwrap(), picked.next().unwrap()])
+                        .collect(),
+                );
+            }
+        }
+        out
+    }
+
+    /// What every layer's attention and MLP write on average over `texts`, leaving out each text's
+    /// first token (whose stream is unlike any other's).
+    pub fn write_baseline(&self, texts: &[Vec<u32>]) -> Result<WriteBaseline> {
+        let width = self.spec.hidden;
+        let layers = self.layers.len();
+        let sums: Vec<(Vec<f64>, usize)> = texts
+            .par_iter()
+            .filter(|tokens| tokens.len() > 1)
+            .map(|tokens| -> Result<(Vec<f64>, usize)> {
+                let mut x = self.embed_sequence(tokens)?;
+                let mut state = self.new_state();
+                let (visits, _) = self.run_layers(0, &mut x, tokens.len(), &mut state, &[], true);
+                let mut sum = vec![0.0f64; layers * 2 * width];
+                for (layer, record) in visits.iter().enumerate() {
+                    for (part, write) in [&record.attn_out, &record.mlp_out].into_iter().enumerate()
+                    {
+                        let total = &mut sum[(layer * 2 + part) * width..][..width];
+                        for row in write.chunks_exact(width).skip(1) {
+                            for (total, value) in total.iter_mut().zip(row) {
+                                *total += f64::from(*value);
+                            }
+                        }
+                    }
+                }
+                Ok((sum, tokens.len() - 1))
+            })
+            .collect::<Result<_>>()?;
+        let tokens: usize = sums.iter().map(|(_, count)| count).sum();
+        if tokens == 0 {
+            bail!("a write baseline needs at least one text of two tokens");
+        }
+        let mut total = vec![0.0f64; layers * 2 * width];
+        for (sum, _) in &sums {
+            for (total, value) in total.iter_mut().zip(sum) {
+                *total += value;
+            }
+        }
+        let mean = |layer: usize, part: usize| -> Vec<f32> {
+            total[(layer * 2 + part) * width..][..width]
+                .iter()
+                .map(|value| (value / tokens as f64) as f32)
+                .collect()
+        };
+        Ok(WriteBaseline {
+            layers: (0..layers)
+                .map(|layer| [mean(layer, 0), mean(layer, 1)])
+                .collect(),
+            tokens,
+        })
+    }
+
     /// Greedy decoding without tracing, for tests and tools.
     pub fn greedy(&self, prompt: &[u32], max_new: usize) -> Result<Vec<u32>> {
         let mut state = self.new_state();
@@ -585,5 +794,161 @@ impl DenseModel {
             next = vec![token];
         }
         Ok(generated)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The small GPT-2 with random weights that lives in the fixtures.
+    fn tiny() -> DenseModel {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/gpt2-tiny");
+        DenseModel::load(folder).expect("the tiny GPT-2 loads")
+    }
+
+    fn centred(mut row: Vec<f32>) -> Vec<f32> {
+        let centre = row.iter().sum::<f32>() / row.len() as f32;
+        for value in &mut row {
+            *value -= centre;
+        }
+        row
+    }
+
+    #[test]
+    fn the_two_writes_of_a_layer_add_up_to_the_change_in_the_lens() {
+        let model = tiny();
+        let width = model.spec.hidden;
+        let ids = [5u32, 17, 3, 200, 41, 9];
+        let forward = model
+            .forward_with(&ids, &mut model.new_state(), &[], true)
+            .unwrap();
+        for record in &forward.output.visits {
+            for position in 0..ids.len() {
+                let at = position * width..(position + 1) * width;
+                let entering = &record.resid_pre[at.clone()];
+                let leaving: Vec<f32> = entering
+                    .iter()
+                    .zip(&record.attn_out[at.clone()])
+                    .zip(&record.mlp_out[at])
+                    .map(|((stream, attention), mlp)| stream + attention + mlp)
+                    .collect();
+                // The lens of the stream leaving the layer, and of the stream entering it read at the
+                // leaving stream's spread: centred, times the gain, over that spread.
+                let mean = leaving.iter().sum::<f32>() / width as f32;
+                let variance =
+                    leaving.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / width as f32;
+                let scale = 1.0 / (variance + model.spec.eps).sqrt();
+                let entering_mean = entering.iter().sum::<f32>() / width as f32;
+                let rescaled: Vec<f32> = entering
+                    .iter()
+                    .zip(model.final_norm.weight.iter().zip(&model.final_norm.bias))
+                    .map(|(value, (gain, bias))| (value - entering_mean) * scale * gain + bias)
+                    .collect();
+                let after = centred(
+                    model
+                        .unembedding()
+                        .matmul_nt(&model.final_state(&leaving), 1),
+                );
+                let before = centred(model.unembedding().matmul_nt(&rescaled, 1));
+                let writes = model.write_logits(record, None, position);
+                let (attention, mlp) = writes.split_at(model.spec.vocabulary);
+                let size = after.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+                for token in 0..model.spec.vocabulary {
+                    let change = after[token] - before[token];
+                    let written = attention[token] + mlp[token];
+                    assert!(
+                        (change - written).abs() <= 1e-4 * size.max(1.0),
+                        "token {token} at position {position}: the lens moved {change}, the writes \
+                         add {written}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_write_lens_is_the_same_read_one_position_or_many_at_a_time() {
+        let model = tiny();
+        // More positions than one panel holds, so the panels' bookkeeping is exercised.
+        let ids: Vec<u32> = (0..40u32).map(|index| (index * 37 + 11) % 211).collect();
+        let forward = model
+            .forward_with(&ids, &mut model.new_state(), &[], true)
+            .unwrap();
+        let visits = &forward.output.visits;
+        let lens = model.write_lens(visits, None, ids.len(), 3);
+        assert_eq!(lens.len(), ids.len());
+        for (position, layers) in lens.iter().enumerate() {
+            assert_eq!(layers.len(), model.spec.layers);
+            for (layer, parts) in layers.iter().enumerate() {
+                let logits = model.write_logits(&visits[layer], None, position);
+                for (part, written) in parts.iter().enumerate() {
+                    let row = &logits[part * model.spec.vocabulary..][..model.spec.vocabulary];
+                    let spread = (row.iter().map(|v| v * v).sum::<f32>() / row.len() as f32).sqrt();
+                    assert_eq!(written.len(), 3);
+                    // Strongest first, each with the logit of its own token and how far it stands out.
+                    let largest = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    assert!((written[0].logit - largest).abs() <= 1e-5 * largest.abs().max(1.0));
+                    for pair in written.windows(2) {
+                        assert!(pair[0].logit >= pair[1].logit);
+                    }
+                    for token in written {
+                        let expected = row[token.id as usize];
+                        assert!((token.logit - expected).abs() <= 1e-5 * expected.abs().max(1.0));
+                        assert!(token.logit > 0.0);
+                        assert!((token.standout - token.logit / spread).abs() < 1e-3);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_is_read_over_the_usual_write_and_nothing_written_reads_as_nothing() {
+        let model = tiny();
+        let width = model.spec.hidden;
+        let text: Vec<u32> = vec![210, 5, 17, 3, 200];
+        let baseline = model
+            .write_baseline(&[text.clone(), vec![210, 9, 9, 41]])
+            .unwrap();
+        assert_eq!(baseline.tokens, 4 + 3);
+        assert_eq!(baseline.layers.len(), model.spec.layers);
+
+        // The usual write is the mean over the texts' tokens after their first.
+        let forward = |ids: &[u32]| {
+            model
+                .forward_with(ids, &mut model.new_state(), &[], true)
+                .unwrap()
+                .output
+                .visits
+        };
+        let (first, second) = (forward(&text), forward(&[210, 9, 9, 41]));
+        for layer in 0..model.spec.layers {
+            for dim in [0, width / 2, width - 1] {
+                let sum: f32 = (1..5)
+                    .map(|row| first[layer].mlp_out[row * width + dim])
+                    .chain((1..4).map(|row| second[layer].mlp_out[row * width + dim]))
+                    .sum();
+                let mean = baseline.layers[layer][1][dim];
+                assert!((sum / 7.0 - mean).abs() <= 1e-5 * mean.abs().max(1.0));
+            }
+        }
+
+        // Reading a write over itself leaves nothing, and so does a sublayer that wrote nothing: it is
+        // not read as the absence of its usual write.
+        let mut record = first[1].clone();
+        let itself = [
+            record.attn_out[2 * width..3 * width].to_vec(),
+            record.mlp_out[2 * width..3 * width].to_vec(),
+        ];
+        let over_itself = model.write_logits(&record, Some(&itself), 2);
+        assert!(over_itself.iter().all(|value| value.abs() < 1e-4));
+        record.mlp_out.fill(0.0);
+        let lens = model.write_lens(&[record], Some(&baseline), text.len(), 2);
+        for parts in lens.iter().map(|layers| &layers[0]) {
+            assert_eq!(parts[0].len(), 2);
+            assert!(parts[1].is_empty());
+        }
+        assert!(model.write_baseline(&[vec![210]]).is_err());
     }
 }

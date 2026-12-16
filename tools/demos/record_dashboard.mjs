@@ -94,9 +94,10 @@ class Browser {
 
 /** A recording of one region of the page. */
 class Recording {
-  constructor(browser, name) {
+  constructor(browser, name, width = WIDTH) {
     this.browser = browser;
     this.name = name;
+    this.width = width;
     this.frames = [];
     this.folder = mkdtempSync(join(tmpdir(), `tl-${name}-`));
     this.running = false;
@@ -121,7 +122,7 @@ class Recording {
       const a = document.querySelector(${JSON.stringify(first)}).getBoundingClientRect();
       const b = document.querySelector(${JSON.stringify(last)}).getBoundingClientRect();
       const top = Math.floor(a.top + scrollY) - 8;
-      return { x: 0, y: top, width: ${WIDTH}, height: Math.ceil(b.bottom + scrollY) + 10 + ${extra} - top, scale: 1 };
+      return { x: 0, y: top, width: ${this.width}, height: Math.ceil(b.bottom + scrollY) + 10 + ${extra} - top, scale: 1 };
     })()`);
   }
 
@@ -460,6 +461,56 @@ scenes.model3d = async (browser) => {
   await browser.run(`document.getElementById('m3-play').click()`);
   await sleep(5200);
   await recording.finish(1200);
+};
+
+// Subtitles: the words each layer wrote into a token's stream, appearing as the tokens pass.
+scenes.subtitles = async (browser) => {
+  // A narrower page than the other recordings, shown at its own size: the words are the picture.
+  const width = 1000;
+  await browser.send('Emulation.setDeviceMetricsOverride', { width, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
+  // The first request that reads the writes measures every sublayer's usual write, which takes seconds.
+  await fetch(URL_BASE + '/v1/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'Hello', max_tokens: 1, lens: { writes: 1 } }),
+  });
+  await open(browser);
+  await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
+  await browser.run(`document.getElementById('flow-wrap').style.minHeight = ''`);
+  await browser.run(hide('main > :not(:first-child):not(#subtitles-panel)', true));
+  // Room for every row from the first frame, so the recorded region never changes size.
+  await browser.run(`(() => {
+    const list = document.getElementById('subtitles-list');
+    list.style.minHeight = '372px';
+    list.style.maxHeight = 'none';
+  })()`);
+  await browser.run(set('max-tokens', '6'));
+  await browser.run(set('prompt', ''));
+  const recording = new Recording(browser, 'subtitles', width);
+  await recording.region('.panel', '#subtitles-panel');
+  await recording.caption('One row per token: the words its layers wrote into it, blue from attention, violet from the MLP.');
+  recording.start();
+  await sleep(500);
+  await typeInto(browser, 'prompt', 'The Louvre is in the city of');
+  await sleep(300);
+  await generate(browser);
+  await sleep(3200);
+  await recording.caption('Click a word: that token is pinned at the layer that wrote it, and the line on top shows its words.');
+  /** Click the word starting with `text` on the row of token `row`. */
+  const word = (row, text) => browser.run(`(() => {
+    const chips = [...document.querySelectorAll('#subtitles-list .sub-row')[${row}].querySelectorAll('button.sub-word')];
+    (chips.find((chip) => chip.textContent.trim().startsWith(${JSON.stringify(text)})) || chips[0]).click();
+  })()`);
+  await word(2, 'museum');
+  await sleep(2600);
+  // " is": " Paris" is written here, by attention in layer 19, before the model has said it.
+  await word(3, 'Paris');
+  await sleep(3200);
+  await recording.caption('Fewer words per token: only the two writes that stand out most.');
+  await browser.run(set('subtitles-count', '2'));
+  await sleep(3600);
+  await recording.finish(width);
+  await browser.send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
 };
 
 /** Pin the cell of `position` and `visit`, as a click on the grid does. */

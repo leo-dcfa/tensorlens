@@ -48,17 +48,30 @@ struct LensRequest {
     next_top_k: Option<u8>,
     /// Trace the prompt tokens as well as the generated ones.
     trace_prompt: Option<bool>,
+    /// The write lens: tokens per sublayer that each visit's attention and MLP raised most. Left out or
+    /// 0, it is off; a model without it refuses anything else.
+    writes: Option<u8>,
 }
 
-fn lens_options(request: LensRequest, stream: bool) -> ApiResult<LensOptions> {
+fn lens_options(request: LensRequest, stream: bool, info: &ModelInfo) -> ApiResult<LensOptions> {
     let options = LensOptions {
         trace_prompt: request.trace_prompt.unwrap_or(true),
         logit_lens_top_k: request.top_k.unwrap_or(LENS_TOP_K),
         next_top_k: request.next_top_k.unwrap_or(NEXT_TOP_K),
+        write_lens_top_k: request.writes.unwrap_or(0),
     };
-    if options.logit_lens_top_k > MAX_TOP_K || options.next_top_k > MAX_TOP_K {
+    if options.logit_lens_top_k > MAX_TOP_K
+        || options.next_top_k > MAX_TOP_K
+        || options.write_lens_top_k > MAX_TOP_K
+    {
         return Err(ApiError::invalid(format!(
-            "lens.top_k and lens.next_top_k must be at most {MAX_TOP_K}"
+            "lens.top_k, lens.next_top_k and lens.writes must be at most {MAX_TOP_K}"
+        )));
+    }
+    if options.write_lens_top_k > 0 && !info.features.iter().any(|feature| feature == "writes") {
+        return Err(ApiError::invalid(format!(
+            "{} has no write lens, so lens.writes must be left out or 0",
+            info.name
         )));
     }
     if request.trace && stream {
@@ -715,7 +728,7 @@ pub(crate) async fn chat_completions(
         max_new_tokens: max_new_tokens(request.max_tokens, &info),
         sampling: sampling(request.temperature, request.top_p, request.seed)?,
         stop_ids: state.engine().stop_ids(),
-        lens: lens_options(request.lens, request.stream)?,
+        lens: lens_options(request.lens, request.stream, &info)?,
     };
     let prompt_len = generate.prompt.len();
     if request.stream {
@@ -782,7 +795,7 @@ pub(crate) async fn completions(State(state): State<AppState>, body: Bytes) -> A
         max_new_tokens: max_new_tokens(request.max_tokens, &info),
         sampling: sampling(request.temperature, request.top_p, request.seed)?,
         stop_ids: state.engine().stop_ids(),
-        lens: lens_options(request.lens, request.stream)?,
+        lens: lens_options(request.lens, request.stream, &info)?,
     };
     let prompt_len = generate.prompt.len();
     if request.stream {
@@ -811,5 +824,35 @@ pub(crate) async fn completions(State(state): State<AppState>, body: Bytes) -> A
             trace,
         ))
         .into_response())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tl_api::Engine;
+
+    #[test]
+    fn the_write_lens_is_refused_by_a_model_without_one() {
+        let mut info = crate::mock::MockEngine::new().info();
+        let asked = LensRequest {
+            writes: Some(3),
+            ..LensRequest::default()
+        };
+        assert_eq!(
+            lens_options(asked, false, &info).unwrap().write_lens_top_k,
+            3
+        );
+        // Left out, it is off.
+        let plain = lens_options(LensRequest::default(), false, &info).unwrap();
+        assert_eq!(plain.write_lens_top_k, 0);
+        info.features.clear();
+        assert!(lens_options(asked, false, &info).is_err());
+        assert!(lens_options(LensRequest::default(), false, &info).is_ok());
+        let off = LensRequest {
+            writes: Some(0),
+            ..LensRequest::default()
+        };
+        assert!(lens_options(off, false, &info).is_ok());
     }
 }

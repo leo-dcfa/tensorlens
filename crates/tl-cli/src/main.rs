@@ -104,6 +104,10 @@ enum Command {
         /// Top-k logit lens per visit (0 turns the lens off).
         #[arg(long, default_value_t = 0)]
         lens: u8,
+        /// Write lens: for every token, the strongest things a layer's attention or MLP wrote, as the
+        /// tokens they raise, this many per write (0 turns it off; Pythia and GPT-2 only).
+        #[arg(long, default_value_t = 0)]
+        writes: u8,
         /// Budget of the decoded-expert cache, in GiB (default 24).
         #[arg(long)]
         expert_cache_gib: Option<f64>,
@@ -152,6 +156,7 @@ fn main() -> ExitCode {
             chat,
             temperature,
             lens,
+            writes,
             expert_cache_gib,
             backend,
         } => run_generate(
@@ -161,6 +166,7 @@ fn main() -> ExitCode {
             chat,
             temperature,
             lens,
+            writes,
             expert_cache_gib,
             backend,
         ),
@@ -344,6 +350,7 @@ fn run_generate(
     chat: bool,
     temperature: f32,
     lens: u8,
+    writes: u8,
     expert_cache_gib: Option<f64>,
     backend: BackendArgs,
 ) -> ExitCode {
@@ -354,6 +361,11 @@ fn run_generate(
             return ExitCode::FAILURE;
         }
     };
+    let info = engine.info();
+    if writes > 0 && !info.features.iter().any(|feature| feature == "writes") {
+        eprintln!("{} has no write lens: leave --writes out", info.name);
+        return ExitCode::FAILURE;
+    }
     let text = if chat {
         let rendered = match engine.render_chat(&[ChatMessage {
             role: "user".to_string(),
@@ -388,11 +400,14 @@ fn run_generate(
         },
         stop_ids: engine.stop_ids(),
         lens: LensOptions {
-            trace_prompt: false,
+            // What was written is worth reading on the prompt too: that is where the model takes it in.
+            trace_prompt: writes > 0,
             logit_lens_top_k: lens,
             next_top_k: 5,
+            write_lens_top_k: writes,
         },
     };
+    let mut written_rows: Vec<String> = Vec::new();
     // Collect the generated tokens and, for the lens table, each visit's top lens candidate at that
     // position (the lens there predicts the token that follows).
     let mut lens_rows: Vec<(u32, u32, String, String, Vec<u32>)> = Vec::new();
@@ -412,9 +427,19 @@ fn run_generate(
                 position,
                 token,
                 visits,
-                phase: tl_api::TokenPhase::Generated,
+                phase,
                 ..
             } => {
+                if writes > 0 {
+                    written_rows.push(format!(
+                        "{position:<8} {:<16} {}",
+                        escape(&token.text),
+                        strongest_writes(&visits, &info.visits)
+                    ));
+                }
+                if phase != tl_api::TokenPhase::Generated {
+                    return ControlFlow::Continue(());
+                }
                 let tops: Vec<u32> = visits
                     .iter()
                     .map(|trace| {
@@ -487,7 +512,61 @@ fn run_generate(
             );
         }
     }
+    if writes > 0 {
+        println!();
+        println!(
+            "writes: per token, the {WRITES_SHOWN} writes of a layer's attention (a) or MLP (m) that are most \
+             about a few tokens,"
+        );
+        println!(
+            "in layer order: the tokens each raised most, the logits it added to the first, and how \
+             many times"
+        );
+        println!("the spread of what it added across the vocabulary that is");
+        println!("{:<8} {:<16} writes", "position", "token");
+        for row in &written_rows {
+            println!("{row}");
+        }
+    }
     ExitCode::SUCCESS
+}
+
+/// How many writes of a token the write lens table shows.
+const WRITES_SHOWN: usize = 4;
+
+/// One token's strongest writes, in the order the model made them: `L3m " Paris" " France" +4.2`.
+fn strongest_writes(visits: &[tl_api::VisitTrace], schedule: &[tl_api::VisitInfo]) -> String {
+    let mut writes: Vec<(usize, char, &[tl_api::Written])> = Vec::new();
+    for (index, trace) in visits.iter().enumerate() {
+        for (part, written) in [('a', &trace.attn_writes), ('m', &trace.mlp_writes)] {
+            if !written.is_empty() {
+                writes.push((index, part, written));
+            }
+        }
+    }
+    writes.sort_by(|a, b| b.2[0].standout.total_cmp(&a.2[0].standout));
+    writes.truncate(WRITES_SHOWN);
+    writes.sort_by_key(|(index, part, _)| (*index, *part));
+    writes
+        .iter()
+        .map(|(index, part, written)| {
+            let layer = schedule
+                .get(*index)
+                .map(|visit| visit.layer as usize)
+                .unwrap_or(*index);
+            let tokens: Vec<String> = written
+                .iter()
+                .map(|entry| format!("{:?}", entry.token.text))
+                .collect();
+            format!(
+                "L{layer}{part} {} {:+.1} ({:.0}x)",
+                tokens.join(" "),
+                written[0].logit,
+                written[0].standout
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("   ")
 }
 
 fn run_inspect(model: Option<&str>, stats: Option<&str>) -> ExitCode {

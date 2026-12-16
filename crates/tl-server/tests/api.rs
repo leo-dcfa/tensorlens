@@ -215,6 +215,7 @@ async fn dashboard_assets_are_embedded() {
         ("/", "<!doctype html>"),
         ("/app.js", "TensorLens dashboard"),
         ("/views.js", "the stream view"),
+        ("/subtitles.js", "the subtitles"),
         ("/circuits.js", "the circuit tools"),
         ("/model3d.js", "the model in 3D"),
         ("/atlas.js", "the field guide"),
@@ -611,7 +612,7 @@ async fn circuit_routes_check_their_arguments_and_pass_on_the_engines_refusal() 
     let app = router(state());
     let (status, bytes) = send(&app, get("/lens/info")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json(&bytes)["features"], json!([]));
+    assert_eq!(json(&bytes)["features"], json!(["writes"]));
 
     for (request, expected) in [
         (get("/lens/attention"), StatusCode::BAD_REQUEST),
@@ -1971,6 +1972,48 @@ async fn a_completion_returns_its_trace_when_asked() {
             .all(|visit| visit["lens"].as_array().unwrap().len() == 2));
     }
 
+    // The write lens is off until it is asked for.
+    assert!(tokens.iter().all(|token| token["visits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|visit| visit["attn_writes"].as_array().unwrap().is_empty()
+            && visit["mlp_writes"].as_array().unwrap().is_empty())));
+    let (status, bytes) = send(
+        &app,
+        post(
+            "/v1/completions",
+            &json!({
+                "prompt": "hello world",
+                "max_tokens": 2,
+                "lens": { "trace": true, "writes": 3 },
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    for token in json(&bytes)["lens"]["tokens"].as_array().unwrap() {
+        for visit in token["visits"].as_array().unwrap() {
+            for part in ["attn_writes", "mlp_writes"] {
+                let written = visit[part].as_array().unwrap();
+                assert_eq!(written.len(), 3, "{part}");
+                assert!(written
+                    .iter()
+                    .all(|entry| entry["token"]["text"].is_string()
+                        && entry["logit"].as_f64().unwrap() > 0.0
+                        && entry["standout"].as_f64().unwrap() > 0.0));
+                assert!(written
+                    .windows(2)
+                    .all(|pair| pair[0]["standout"].as_f64() >= pair[1]["standout"].as_f64()));
+            }
+        }
+    }
+
     // Prompt tokens can be left out, and the lens switched off.
     let (_, bytes) = send(
         &app,
@@ -1995,6 +2038,7 @@ async fn a_completion_returns_its_trace_when_asked() {
     for bad in [
         json!({ "prompt": "x", "stream": true, "lens": { "trace": true } }),
         json!({ "prompt": "x", "lens": { "top_k": 200 } }),
+        json!({ "prompt": "x", "lens": { "writes": 200 } }),
         json!({ "prompt": "x", "lens": { "tracee": true } }),
     ] {
         let (status, bytes) = send(&app, post("/v1/completions", &bad)).await;
