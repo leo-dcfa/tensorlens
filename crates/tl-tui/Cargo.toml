@@ -1,0 +1,36 @@
+[package]
+name = "tl-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Replay what the dashboard draws through Ghostty's terminal emulator (libghostty-vt): the tests in
+# tests/ghostty.rs and the `screenshot` example. Building it needs Zig; see the README.
+ghostty = ["dep:libghostty-vt"]
+
+[dependencies]
+tl-api = { workspace = true }
+tl-server = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tower = { workspace = true }
+http-body-util = { workspace = true }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+unicode-width = "0.2"
+libghostty-vt = { version = "0.2.2", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tl-engine = { workspace = true }
+unicode-width = "0.2"
+
+[[example]]
+name = "screenshot"
+required-features = ["ghostty"]

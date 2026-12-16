@@ -8,6 +8,7 @@ license.workspace = true
 tl-api = { workspace = true }
 tl-engine = { workspace = true }
 tl-server = { workspace = true }
+tl-tui = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true }

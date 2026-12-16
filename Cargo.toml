@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tl-api", "crates/tl-engine", "crates/tl-server", "crates/tl-cli"]
+members = ["crates/tl-api", "crates/tl-engine", "crates/tl-server", "crates/tl-tui", "crates/tl-cli"]
 
 [workspace.package]
 version = "0.0.1"
@@ -11,6 +11,7 @@ license = "Apache-2.0"
 tl-api = { path = "crates/tl-api" }
 tl-engine = { path = "crates/tl-engine" }
 tl-server = { path = "crates/tl-server" }
+tl-tui = { path = "crates/tl-tui" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

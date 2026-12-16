@@ -9,6 +9,9 @@ stream, run the loop fewer times) without restarting anything.
 
 ![the model in 3D: a token travelling through Pythia-1.4b](docs/model3d.gif)
 
+Type `tensorlens` and the engine starts with its dashboard drawn in the terminal; the same engine serves the
+web dashboard on a local port. One engine, one API, two ways to look at it.
+
 > **Status: early.** The focus is interpretability research on small models, not serving every model. Pythia
 > (the default, fetched on first run) and GPT-2 run on the CPU with subtitles (what each layer wrote, read
 > as words), attention patterns, head ablation, activation and path patching, attribution, probes, steering
@@ -63,6 +66,26 @@ follow it across all the layers; ablate a neuron or a whole layer with a click.
 parts and its layers, from the checkpoint's own tensors. The field guide (`?`, or the button at the top) has a
 short tour, a page for every panel and a glossary; every panel heading has an `i` with the same words.
 
+### The same engine in a terminal
+
+`tensorlens` with no verb draws the dashboard as text, where the command was typed. These pictures are that
+dashboard on Pythia-1.4b: the bytes it writes to a terminal were read by Ghostty's terminal emulator
+([libghostty-vt](https://github.com/ghostty-org/ghostty)), and what the emulator had on its screen was saved.
+
+**Subtitles, and every layer of a token.** On the left, each token with the words its layers wrote into it,
+blue for attention and violet for the MLP, the layer as a small number, gold for the token that came next. On
+the right, the token under the cursor layer by layer. The cursor is on " is" at layer 19, where attention
+writes " Paris".
+
+![the terminal dashboard: subtitles of Pythia-1.4b and every layer of one token](docs/terminal-subtitles.svg)
+
+**Token flow.** One row per token, one cell per layer, coloured by how sure the logit lens is there (`m`
+colours it by the size of the stream, or of what attention or the MLP wrote). Beside it, the cell under the
+cursor: the lens, what the layer's attention and MLP wrote, and what the model says comes next. A model of a
+few layers leaves room to write the lens's first token in every cell.
+
+![the terminal dashboard: the token flow of Pythia-1.4b](docs/terminal-flow.svg)
+
 ### A larger model on a GPU
 
 These four recordings are the real engine serving Inkling 2 Mini on one RTX 5090, at real speed. The two of
@@ -114,6 +137,9 @@ select it, and the running engine compiles it and uses it from the next token.
 | `crates/tl-engine/src/cuda` | the CUDA backend: driver bindings, `kernels.cu`, the forward pass on the GPU |
 | `kernels/` | an example replacement kernel |
 | `crates/tl-server` | OpenAI-compatible HTTP API, live lens WebSocket, intervention API, a mock engine |
+| `crates/tl-tui` | the terminal dashboard: the same API as the web one, called in the engine's own process |
+| `crates/tl-tui/src/ghostty.rs` | what the terminal dashboard writes, replayed through Ghostty's emulator (libghostty-vt) for tests and pictures |
+| `tools/ghostty` | the Zig that builds libghostty-vt, wrapped for Macs whose SDK it cannot read |
 | `crates/tl-cli` | the `tensorlens` binary |
 | `web/` | the dashboard (plain HTML/JS, embedded in the binary, no network requests) |
 | `web/subtitles.js` | its subtitles panel: what each layer wrote into every token, as words |
@@ -335,6 +361,10 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
 
 ## What does not work yet
 
+- **The terminal dashboard has six of the web dashboard's panels.** Token flow, subtitles, attention,
+  attribution, patching and the list of changes are there. The 3D view, the neurons, sparse autoencoder
+  features, path patching and the circuit graph, prompt sets with probes and steering, the parameters map,
+  the kernels and the field guide are in the web dashboard only, which the same `tensorlens` serves.
 - **The GPU backend is not tuned.** The kernels are written to be read; a tuned engine serves this model
   several times faster. Reading long prompts is limited by the expert products (167 tokens/s).
 - **Weights cannot be edited in place yet.** Activations can be changed at every site and kernels replaced,
@@ -392,6 +422,9 @@ What is not there yet:
 ## Running
 
     cargo build --release
+    ./target/release/tensorlens                                            # pythia-1.4b, dashboard in this terminal and on http://127.0.0.1:8090
+    ./target/release/tensorlens --model pythia-70m                         # any option of serve
+    ./target/release/tensorlens --web                                      # no terminal dashboard: the same as serve
     ./target/release/tensorlens serve                                      # pythia-1.4b, dashboard on http://127.0.0.1:8090
     ./target/release/tensorlens serve --model pythia-70m                   # the smallest, under 1 GB of RAM
     ./target/release/tensorlens serve --model gpt2                         # GPT-2 small, fetched on first use
@@ -402,9 +435,50 @@ What is not there yet:
     ./target/release/tensorlens generate --model pythia-1.4b "The Eiffel Tower is in the city of" --writes 3   # what each layer wrote
     ./target/release/tensorlens serve --mock                               # the dashboard without a model
 
+To type `tensorlens` and nothing else, link the binary into a folder that is on your `PATH`:
+
+    ln -s "$PWD/target/release/tensorlens" ~/.local/bin/tensorlens
+
+The binary is all there is to it: the dashboards are inside it, and `env.sh` is only for building. The
+link follows the build, so `cargo build --release` is also how the command is updated.
+
 It listens on this machine only, and nothing has to be set up: open the address in a browser. To use it from
 another machine, forward the port (`ssh -L 8090:127.0.0.1:8090 that-machine`); `tensorlens serve --help` lists
 the options for serving on a network.
+
+**The terminal dashboard.** `tensorlens` alone loads the model, then takes the screen. Type a prompt and
+press Enter; Esc leaves the prompt for the view, `i` goes back to it.
+
+| keys | what |
+|---|---|
+| `1` to `6`, Tab | Token flow, Subtitles, Attention, Attribution, Patching, Changes |
+| arrows, or `h` `j` `k` `l` | the cursor: up and down over tokens, left and right over layers. Every view shows the cell it is on |
+| `[` `]` | fewer or more tokens to generate |
+| `w` | the write lens on or off (the subtitles need it; a request without it is faster) |
+| `o` | the list of models: the ones `--model` named, the ones already fetched, and GPT-2 |
+| `m` | Token flow: what the cells are coloured by |
+| `z` `Z` | Token flow: silence the attention or the MLP of the cursor's layer |
+| `p` `a` `-` `+` | Subtitles: which sublayer, every token or words only, words per token |
+| `,` `.` `x` | Attention and Attribution: choose a head, switch it off |
+| `e` `s` `m` | Patching: fill in the two prompts and the answer, another site, exact or estimated |
+| `d` `c` | Changes: remove one, remove all |
+| `?` | all of the above |
+| `q`, ctrl+c | quit; the engine stops with the dashboard |
+
+**The mouse does the same.** A click on a tab opens the view. A click on a token, a cell of a grid, a layer, a
+head or a word of the subtitles puts the cursor there, and dragging moves it along. The wheel walks the
+tokens, and the layers when it is over a list of layers. Every key named on the bottom line is pressed by a
+click on its name, so are `‹` and `›` around the number of tokens and "write lens on" under the prompt, and
+the model's name at the top opens the list of models (a click chooses one, a second click switches to it).
+A click on the prompt takes the keyboard back to it. Since the mouse now belongs to the dashboard, the
+terminal selects text only with a modifier held: shift in Ghostty and most others, option in iTerm, fn in
+Terminal.
+
+A change made here (a head switched off, a layer silenced) is the engine's: it applies to requests from the
+web dashboard and the Python client too, and theirs are listed here. A request from any client is drawn as it
+runs. If the port is taken, the dashboard still opens and says that this engine is not served over HTTP.
+While the dashboard has the screen, what the engine would print goes to a log file in the temporary folder.
+With no terminal to draw on (a pipe, a service), `tensorlens` alone does what `tensorlens serve` does.
 
 Pythia and GPT-2 need nothing but a CPU: `pythia-70m` runs in under 1 GB of RAM, `pythia-1.4b` in about 6 GB.
 
@@ -422,6 +496,24 @@ loader path or in the folder named by `TL_CUDA_LIB_DIR`. Nothing CUDA is needed 
 
     source ./env.sh      # if you use the project-local toolchain in .toolchain/
     cargo build --release
+
+**The terminal dashboard through Ghostty's emulator.** The dashboard's tests read the cells it draws. A
+second set reads the bytes: what the dashboard writes is given to libghostty-vt, the terminal emulation
+library of Ghostty, and the screen the emulator ends up with is compared with the one that was meant, cell
+by cell, text and colours, through every view and the partial redraws between them. That needs Zig, which
+builds libghostty-vt from Ghostty's source (cloned at the commit the `libghostty-vt-sys` crate pins, on the
+first build):
+
+    # Zig 0.15.2 from https://ziglang.org/download/, unpacked as .toolchain/zig
+    source ./env.sh
+    cargo test -p tl-tui --features ghostty
+    cargo run --release -p tl-tui --features ghostty --example screenshot -- \
+        --model ~/.cache/tensorlens/models/pythia-1.4b --prompt "The Louvre is in the city of" \
+        --max-tokens 6 --keys "<esc>2" --out docs/terminal-subtitles.svg
+
+`env.sh` puts `tools/ghostty/zig` on the path as `zig`. On Linux it is Zig; on a Mac whose SDK Zig 0.15
+cannot link against (macOS 26 and later) it gives Zig a stand-in SDK first, and the script says how. Nothing
+of this is needed to build or run `tensorlens`: without the `ghostty` feature there is no Zig and no C.
 
 ## Licence
 

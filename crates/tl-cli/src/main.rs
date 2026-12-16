@@ -1,13 +1,15 @@
 //! `tensorlens` — the command line front door.
 //!
-//! Three verbs: serve the API and the dashboard, generate from a prompt, or inspect the weights. With no
-//! `--model`, the first two run Pythia-70m, fetched once (see [`fetch`]).
+//! With no verb it starts the engine and draws the dashboard in the terminal. Three verbs do one thing each:
+//! serve the API and the web dashboard, generate from a prompt, or inspect the weights. A model is fetched
+//! once, on first use (see [`fetch`]).
 
 mod fetch;
 mod progress;
 
+use std::io::IsTerminal;
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -21,11 +23,40 @@ use tl_server::{serve_models, ServerConfig, DEFAULT_HOST, DEFAULT_PORT};
 #[command(
     name = "tensorlens",
     version,
-    about = "Watch and change a model while it runs"
+    about = "Watch and change a model while it runs",
+    long_about = "Watch and change a model while it runs.\n\nWith no command, tensorlens starts the engine \
+                  and draws the dashboard in this terminal; the same engine is served over HTTP, so the web \
+                  dashboard and the Python client reach it too. `tensorlens --web` (or `tensorlens serve`) \
+                  starts the engine without the terminal dashboard.",
+    args_conflicts_with_subcommands = true
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+    /// Start the engine for the web dashboard only, as `tensorlens serve` does, and draw nothing in the
+    /// terminal. This is also what happens when the output is not a terminal.
+    #[arg(long)]
+    web: bool,
+    #[command(flatten)]
+    launch: ServeArgs,
+}
+
+/// Which dashboard the engine is started for. The web one is served either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ui {
+    Terminal,
+    Web,
+}
+
+impl Cli {
+    /// The dashboard a bare `tensorlens` opens: the terminal one when there is a terminal to draw on.
+    fn ui(&self, terminal: bool) -> Ui {
+        if self.web || !terminal {
+            Ui::Web
+        } else {
+            Ui::Terminal
+        }
+    }
 }
 
 /// Where the model runs, shared by every command that loads it.
@@ -42,49 +73,53 @@ struct BackendArgs {
     kernel_dir: Option<std::path::PathBuf>,
 }
 
+/// What starts the engine and its server: the options of `tensorlens serve`, and of `tensorlens` alone.
+#[derive(clap::Args, Debug, Clone)]
+struct ServeArgs {
+    /// A model folder, or the name of a model TensorLens fetches itself (pythia-70m up to
+    /// pythia-12b, gpt2). Default: pythia-1.4b, downloaded from Hugging Face on first use.
+    ///
+    /// Give it more than once (or comma-separated) to choose between models in the dashboard: the first
+    /// is loaded at start-up, the others when they are selected. Fetched models already in the cache
+    /// are offered too.
+    #[arg(long, env = "TENSORLENS_MODEL", value_delimiter = ',')]
+    model: Vec<String>,
+    /// A sparse autoencoder to fetch for one of the models: gpt2-res-jb-0 to gpt2-res-jb-11 (the
+    /// residual stream entering each layer of gpt2). Repeat for several. Your own dictionaries need
+    /// no flag: put their folders under sae/ in the model's folder.
+    #[arg(long, value_delimiter = ',')]
+    sae: Vec<String>,
+    /// Serve the deterministic mock engine instead of a real model.
+    #[arg(long)]
+    mock: bool,
+    /// Address to bind.
+    #[arg(long, default_value = DEFAULT_HOST)]
+    host: String,
+    /// Port to bind.
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    port: u16,
+    /// Require this key on every route. Also read from TENSORLENS_API_KEY.
+    ///
+    /// A blank value (including an empty TENSORLENS_API_KEY in a .env file) is no key at all, so an
+    /// explicit --api-key with nothing in it is still an error but the environment cannot stop a loopback
+    /// server from starting.
+    #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    api_key: Option<String>,
+    /// Serve a non-loopback --host with no API key. Only on a private network whose every device you
+    /// trust (a tailnet, say): anyone who can reach the port can run and steer the model.
+    #[arg(long)]
+    without_key: bool,
+    /// Budget of the decoded-expert cache, in GiB (default 24).
+    #[arg(long)]
+    expert_cache_gib: Option<f64>,
+    #[command(flatten)]
+    backend: BackendArgs,
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// Serve the HTTP API, the live lens feed and the dashboard.
-    Serve {
-        /// A model folder, or the name of a model TensorLens fetches itself (pythia-70m up to
-        /// pythia-12b, gpt2). Default: pythia-1.4b, downloaded from Hugging Face on first use.
-        ///
-        /// Give it more than once (or comma-separated) to choose between models in the dashboard: the first
-        /// is loaded at start-up, the others when they are selected. Fetched models already in the cache
-        /// are offered too.
-        #[arg(long, env = "TENSORLENS_MODEL", value_delimiter = ',')]
-        model: Vec<String>,
-        /// A sparse autoencoder to fetch for one of the models: gpt2-res-jb-0 to gpt2-res-jb-11 (the
-        /// residual stream entering each layer of gpt2). Repeat for several. Your own dictionaries need
-        /// no flag: put their folders under sae/ in the model's folder.
-        #[arg(long, value_delimiter = ',')]
-        sae: Vec<String>,
-        /// Serve the deterministic mock engine instead of a real model.
-        #[arg(long)]
-        mock: bool,
-        /// Address to bind.
-        #[arg(long, default_value = DEFAULT_HOST)]
-        host: String,
-        /// Port to bind.
-        #[arg(long, default_value_t = DEFAULT_PORT)]
-        port: u16,
-        /// Require this key on every route. Also read from TENSORLENS_API_KEY.
-        ///
-        /// A blank value (including an empty TENSORLENS_API_KEY in a .env file) is no key at all, so an
-        /// explicit --api-key with nothing in it is still an error but the environment cannot stop a loopback
-        /// server from starting.
-        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
-        api_key: Option<String>,
-        /// Serve a non-loopback --host with no API key. Only on a private network whose every device you
-        /// trust (a tailnet, say): anyone who can reach the port can run and steer the model.
-        #[arg(long)]
-        without_key: bool,
-        /// Budget of the decoded-expert cache, in GiB (default 24).
-        #[arg(long)]
-        expert_cache_gib: Option<f64>,
-        #[command(flatten)]
-        backend: BackendArgs,
-    },
+    /// Serve the HTTP API, the live lens feed and the web dashboard, with no dashboard in the terminal.
+    Serve(ServeArgs),
     /// Generate a continuation and report its speed.
     Generate {
         /// A model folder or a fetchable model's name (default: pythia-70m).
@@ -127,28 +162,13 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.command {
-        Command::Serve {
-            model,
-            sae,
-            mock,
-            host,
-            port,
-            api_key,
-            without_key,
-            expert_cache_gib,
-            backend,
-        } => run_serve(
-            model,
-            sae,
-            mock,
-            host,
-            port,
-            api_key,
-            without_key,
-            expert_cache_gib,
-            backend,
-        ),
+    let ui = cli.ui(std::io::stdout().is_terminal() && std::io::stdin().is_terminal());
+    let command = match cli.command {
+        Some(command) => command,
+        None => return run_serve(cli.launch, ui),
+    };
+    match command {
+        Command::Serve(args) => run_serve(args, Ui::Web),
         Command::Generate {
             model,
             prompt,
@@ -238,27 +258,31 @@ fn fetch_dictionaries(names: &[String], models: &[String]) -> Result<(), String>
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_serve(
-    model: Vec<String>,
-    sae: Vec<String>,
-    mock: bool,
-    host: String,
-    port: u16,
-    api_key: Option<String>,
-    without_key: bool,
-    expert_cache_gib: Option<f64>,
-    backend: BackendArgs,
-) -> ExitCode {
+fn run_serve(args: ServeArgs, ui: Ui) -> ExitCode {
+    let ServeArgs {
+        model,
+        sae,
+        mock,
+        host,
+        port,
+        api_key,
+        without_key,
+        expert_cache_gib,
+        backend,
+    } = args;
     let config = ServerConfig {
         host,
         port,
         api_key: resolve_key(api_key, std::env::var("TENSORLENS_API_KEY").ok()),
         without_key,
     };
-    // Refuse a bad address or a taken port now, not after a model was fetched and loaded.
+    // Refuse a bad address or a taken port now, not after a model was fetched and loaded. The terminal
+    // dashboard does not need the port: with it taken, the engine runs for the terminal alone.
     let address = config.bind_addr();
     let free = tl_server::check_config(&config).and_then(|()| {
+        if ui == Ui::Terminal {
+            return Ok(());
+        }
         std::net::TcpListener::bind(&address)
             .map(drop)
             .map_err(|error| anyhow::anyhow!("cannot bind {address}: {error}"))
@@ -324,6 +348,9 @@ fn run_serve(
             return ExitCode::FAILURE;
         }
     };
+    if ui == Ui::Terminal {
+        return run_terminal(models, config, runtime);
+    }
     runtime.block_on(async move {
         tracing_subscriber::fmt()
             .with_env_filter(
@@ -340,6 +367,47 @@ fn run_serve(
             }
         }
     })
+}
+
+/// Where the engine reports while the terminal dashboard owns the screen.
+fn log_path() -> PathBuf {
+    std::env::temp_dir().join(format!("tensorlens-{}.log", std::process::id()))
+}
+
+/// Draw the dashboard in the terminal, on an engine that is also served over HTTP.
+fn run_terminal(
+    models: Models,
+    config: ServerConfig,
+    runtime: tokio::runtime::Runtime,
+) -> ExitCode {
+    let log = log_path();
+    // Log lines go to standard error, which the dashboard sends to the log file while it has the screen.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "tl_server=info,tensorlens=info".into()),
+        )
+        .init();
+    let options = tl_tui::Options {
+        log: Some(log.clone()),
+        ..tl_tui::Options::default()
+    };
+    let result = tl_tui::run(models, config, options, &runtime);
+    // Quitting is at once: a model still loading, or a request at its last token, is not waited for.
+    runtime.shutdown_background();
+    match result {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&log);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("the terminal dashboard stopped: {error:#}");
+            eprintln!("what the engine reported is in {}", log.display());
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -836,6 +904,32 @@ mod tests {
     #[test]
     fn cli_rejects_unknown_command() {
         assert!(Cli::try_parse_from(["tensorlens", "dance"]).is_err());
+    }
+
+    #[test]
+    fn alone_it_starts_the_engine_with_the_terminal_dashboard() {
+        // No verb: the engine and the dashboard in the terminal, with the options `serve` takes.
+        let bare = Cli::try_parse_from(["tensorlens"]).unwrap();
+        assert!(bare.command.is_none());
+        assert_eq!(bare.ui(true), Ui::Terminal);
+        assert_eq!(bare.launch.port, DEFAULT_PORT);
+        assert!(bare.launch.model.is_empty());
+        let chosen =
+            Cli::try_parse_from(["tensorlens", "--model", "gpt2,pythia-70m", "--port", "9000"])
+                .unwrap();
+        assert_eq!(chosen.launch.model, ["gpt2", "pythia-70m"]);
+        assert_eq!(chosen.launch.port, 9000);
+        assert_eq!(chosen.ui(true), Ui::Terminal);
+        // The web dashboard only: asked for, or because there is no terminal to draw on (a pipe, a service).
+        let web = Cli::try_parse_from(["tensorlens", "--web", "--mock"]).unwrap();
+        assert_eq!(web.ui(true), Ui::Web);
+        assert!(web.launch.mock);
+        assert_eq!(bare.ui(false), Ui::Web);
+        // A verb takes its own options: the launch options before it are a mistake, not ignored.
+        assert!(Cli::try_parse_from(["tensorlens", "--web", "serve"]).is_err());
+        assert!(Cli::try_parse_from(["tensorlens", "--port", "9000", "generate", "hi"]).is_err());
+        let serve = Cli::try_parse_from(["tensorlens", "serve", "--port", "9000"]).unwrap();
+        assert!(matches!(serve.command, Some(Command::Serve(ref args)) if args.port == 9000));
     }
 
     #[test]

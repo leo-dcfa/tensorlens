@@ -1,0 +1,10 @@
+#!/bin/sh
+# Only ../zig puts this on PATH, and only when the Mac's SDK is one its Zig cannot link against: asked where
+# the SDK is, it names the stand-in that ../zig made. Anything else is the real xcrun.
+for argument in "$@"; do
+    if [ "$argument" = --show-sdk-path ] && [ -n "${TENSORLENS_GHOSTTY_SDK:-}" ]; then
+        printf '%s\n' "$TENSORLENS_GHOSTTY_SDK"
+        exit 0
+    fi
+done
+exec /usr/bin/xcrun "$@"

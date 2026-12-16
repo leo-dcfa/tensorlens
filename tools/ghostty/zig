@@ -1,0 +1,55 @@
+#!/bin/sh
+# Zig for building libghostty-vt (the `ghostty` feature of tl-tui). env.sh puts this folder on PATH when
+# .toolchain/zig is there, so that the build script of libghostty-vt-sys finds it as `zig`.
+#
+# On Linux, and on a Mac whose SDK this Zig can read, it is Zig and nothing else.
+#
+# The Zig that Ghostty's source asks for (0.15) cannot link against the SDK of macOS 26 and later: the
+# SDK's libSystem.tbd names arm64e only, Zig looks for arm64, and every link fails with "undefined symbol:
+# _abort" and the rest of libSystem. On such a Mac this script gives Zig a stand-in SDK instead: links to
+# everything in the real one, except that libSystem.tbd is the copy Zig ships. bin/xcrun, which only Zig
+# and Ghostty's build script see, answers "where is the SDK" with it.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+toolchain="$here/../../.toolchain"
+zig="$toolchain/zig/zig"
+[ -x "$zig" ] || { echo "no Zig in .toolchain/zig: see the README, \"The terminal dashboard\"" >&2; exit 127; }
+
+if [ "$(uname -s)" = Darwin ]; then
+    real=$(/usr/bin/xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)
+    # The targets of the library itself are in the first lines of the file.
+    if [ -n "$real" ] && ! head -n 4 "$real/usr/lib/libSystem.tbd" 2>/dev/null | grep -q 'arm64-macos'; then
+        real=$(cd "$real" && pwd -P)
+        sdk="$toolchain/ghostty-macos-sdk"
+        if [ "$(cat "$sdk/.made-from" 2>/dev/null || true)" != "$real" ]; then
+            rm -rf "$sdk"
+            mkdir -p "$sdk/usr/lib"
+            for entry in "$real"/*; do
+                [ "$(basename "$entry")" = usr ] || ln -s "$entry" "$sdk/"
+            done
+            for entry in "$real"/usr/*; do
+                [ "$(basename "$entry")" = lib ] || ln -s "$entry" "$sdk/usr/"
+            done
+            for entry in "$real"/usr/lib/*; do
+                case "$(basename "$entry")" in
+                    libSystem*.tbd | system) ;;
+                    *) ln -s "$entry" "$sdk/usr/lib/" ;;
+                esac
+            done
+            cp "$toolchain/zig/lib/libc/darwin/libSystem.tbd" "$sdk/usr/lib/libSystem.tbd"
+            cp "$toolchain/zig/lib/libc/darwin/libSystem.tbd" "$sdk/usr/lib/libSystem.B.tbd"
+            printf '%s\n' "$real" > "$sdk/.made-from"
+        fi
+        export TENSORLENS_GHOSTTY_SDK="$sdk"
+        PATH="$here/bin:$PATH"
+        # Ghostty's SIMD paths are C++, and the libc++ this Zig builds for them does not compile against
+        # the headers of the macOS 27 SDK ("undeclared identifier 'INFINITY'"). Without them libghostty-vt
+        # is plain Zig and behaves the same, only slower on long runs of text, which replaying a dashboard
+        # never has.
+        if [ "${1:-}" = build ]; then
+            shift
+            set -- build -Dsimd=false "$@"
+        fi
+    fi
+fi
+exec "$zig" "$@"
