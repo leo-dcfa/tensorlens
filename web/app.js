@@ -12,8 +12,9 @@
   const GUTTER = 150;
   const HEADER = 92;
   const MAX_COLUMNS = 400;
-  // Tokens per sublayer the write lens is asked for: enough to find a word behind a token that is not one.
-  const WRITES_TOP_K = 4;
+  // Tokens per sublayer the write lens is asked for: enough to find a word behind a token that is not one, and
+  // often the token that came next behind the ones a write raised more.
+  const WRITES_TOP_K = 8;
   // One cell of the experts grid (layer by expert).
   const EXPERT_W = 11;
   const EXPERT_H = 22;

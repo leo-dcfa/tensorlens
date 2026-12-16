@@ -199,7 +199,10 @@
       title: 'Subtitles',
       tone: 'gold',
       lead: 'What the layers wrote into each token, as words. Where the lens reads the stream itself, this reads what each layer added to it.',
-      body: [],
+      body: [
+        'Blue words were written by attention, which moves in what the token read from the tokens before it. Violet words were written by the MLP, which works on the token\u2019s own state. They are two additions to the same stream, so they name different things.',
+        'A gold edge is the write that named the token that came next. Click a token to dig: every layer of it opens beside the rows, with all the tokens each write raised.',
+      ],
       fact: 'On pythia-1.4b, "The Eiffel Tower is in the city of" has attention in layers 15 to 19 write France, tower and Paris into the tokens that follow the name.',
     },
     stream: {

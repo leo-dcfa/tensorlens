@@ -34,7 +34,8 @@ and the recording at the top of this page.
 produces it, and on it the words its layers wrote into that token's stream: what each layer's attention and
 MLP added, read through the model's own output head. After "The Louvre is in the city of", the token " is"
 carries " museum" (written by attention in layer 16), " France" (17), " gallery" (18) and " Paris" (19),
-before the model says " Paris". A click on a word pins that token at the layer that wrote it.
+before the model says " Paris". A gold edge marks the write that named the token that came next. A click
+on a token digs: every layer of it opens beside the rows, with all the tokens each of its writes raised.
 
 ![subtitles: the words each layer of Pythia-1.4b wrote into every token](docs/subtitles.gif)
 
@@ -180,9 +181,15 @@ The circuit tools, on Pythia and GPT-2 (checked on pythia-70m and pythia-160m):
     pythia-70m). With that, the same MLP after "The capital of" writes " Guatem", " Nepal" and " Kazakh".
   - *In the dashboard* the subtitles panel keeps, for each token, the few writes that stand out most and
     shows them as words in the order the layers made them, blue from attention and violet from the MLP,
-    with a gold edge on a write that named the token that came next. Words only passes over tokens that
-    are punctuation, spaces or bytes. A click pins that token at that layer; the cell detail lists both
-    writes of the pinned cell.
+    with a gold edge on the write that named the token that came next. That write is always shown where
+    there is one, as one more word: often it raised other tokens more, which is why the dashboard asks for
+    the eight tokens each write raised most. Words only passes over tokens that are punctuation, spaces or
+    bytes.
+  - *Digging.* A click on a token or on one of its words pins that token at that layer and opens every
+    layer of it beside the rows: one line per layer, the four tokens its attention raised most and the four
+    its MLP raised most, the ones on the token's row in bold and the token that came next in gold wherever
+    a write raised it. Another token clicked shows the same layer of its own. The cell detail lists both
+    writes of the pinned cell in full.
   - *What it shows.* On pythia-1.4b, "The capital of France is": at " is", attention in layer 14 writes
     " city" and in layers 15 and 17 " French" and " France"; the first MLP writes "istic" and "ists"
     after " capital" and "ians" and "ienne" after " Paris".

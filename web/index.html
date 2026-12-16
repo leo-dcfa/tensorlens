@@ -130,7 +130,7 @@ A write is read over what that layer writes on an average token, which is large,
 
 Reading the writes costs two more passes over the vocabulary per layer, which about halves the speed of a large model: off leaves them out of the next request.
 
-Click a word to pin that token at that layer everywhere else. Take the words as a reading, not as what the model means: a write only shows here if it already looks like output tokens, and the early layers mostly do not. The first token of a text reads poorly.">subtitles</span></strong>
+Click a token or one of its words to dig: every layer of that token opens beside the rows, with all the tokens its attention and its MLP raised there. The click also pins that token at that layer everywhere else. Take the words as a reading, not as what the model means: a write only shows here if it already looks like output tokens, and the early layers mostly do not. The first token of a text reads poorly.">subtitles</span></strong>
       <span id="subtitles-title" class="muted"></span>
       <span class="grow"></span>
       <label>per token
@@ -154,10 +154,13 @@ Click a word to pin that token at that layer everywhere else. Take the words as 
       <span><i class="attn"></i>attention: what this token read from the tokens before it</span>
       <span><i class="mlp"></i>MLP: what the layer worked out from the token's own state</span>
       <span><i class="named"></i>the token that came next</span>
-      <span class="muted">brighter stands out more · the number is the layer</span>
+      <span class="muted">brighter stands out more · the number is the layer · click a token to see every layer of it</span>
     </div>
     <div id="subtitles-now" class="subtitle-now" aria-live="polite"></div>
-    <div id="subtitles-list" class="subtitles" aria-label="What was written into each token's stream"></div>
+    <div id="subtitles-body" class="sub-body">
+      <div id="subtitles-list" class="subtitles" aria-label="What was written into each token's stream"></div>
+      <div id="subtitles-dig" class="sub-dig" aria-label="Every layer of the pinned token" hidden></div>
+    </div>
   </section>
 
   <section class="panel" data-guide="flow">

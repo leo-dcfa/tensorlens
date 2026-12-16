@@ -623,6 +623,46 @@ async function checkSubtitles() {
   check(subtitles.pick({ visits: traces(4).map((trace) => Object.assign(trace, { attn_writes: [], mlp_writes: [] })) }, {}).length === 0,
     'a request without the write lens produced words');
 
+  // The write that named the token that came next is shown too, even where a write raised other tokens more
+  // and even if it is no word; not twice when it is already one of the words.
+  const named = subtitles.pick(column, { count: 2, part: 'both', wordsOnly: true, next: 3005 });
+  const gold = named.filter((write) => write.next);
+  check(named.length === 3 && gold.length === 1, `expected two words and the token that came next, got ${named.length}`);
+  check(
+    gold.length === 1 && gold[0].token.id === 3005 && gold[0].visit === 5 && gold[0].part === 'attn',
+    'the write that named the token that came next is not the one shown'
+  );
+  const already = subtitles.pick(column, { count: 4, part: 'both', wordsOnly: true, next: 900 });
+  check(already.length === 4 && !already.some((write) => write.next), 'the token that came next is shown twice');
+  check(
+    subtitles.pick(column, { count: 2, part: 'mlp', wordsOnly: true, next: 3005 }).length === 2,
+    'a write of a sublayer that is left out was shown'
+  );
+
+  // Digging: every layer of a token, with all the tokens of each of its writes.
+  const dug = subtitles.layers(column, { part: 'both', wordsOnly: true });
+  check(dug.length === 48, `expected 48 layers of the token, got ${dug.length}`);
+  check(
+    dug.every((row, visit) => row.visit === visit && row.attn.length === 1 && row.attn[0].token.text === ' France' && row.mlp.length === 1),
+    'the layers of a token do not hold the words of each write'
+  );
+  const raw = subtitles.layers(column, { part: 'attn', wordsOnly: false });
+  check(
+    raw.every((row) => row.attn.length === 2 && row.attn[0].token.text === '\n\n' && row.mlp.length === 0),
+    'the layers of a token, unfiltered and for attention only, are wrong'
+  );
+  check(subtitles.layers(null).length === 0, 'a token that was not traced has layers');
+  // The layers stay shut until a click in the panel opens them; then they follow the pinned token.
+  const pane = app.elementFor('subtitles-dig');
+  const body = app.elementFor('subtitles-body');
+  check(subtitles.state.dig === false && pane.hidden === true, 'the layers of a token are open before anything was chosen');
+  subtitles.state.dig = true;
+  subtitles.update('select');
+  check(pane.hidden === false && body.className === 'sub-body dig', 'the layers of the pinned token did not open');
+  api.onLensEvent({ type: 'request_start', request_id: 'req-2', prompt: [] });
+  app.runFrames();
+  check(pane.hidden === true && body.className === 'sub-body', 'the layers stayed open with no token pinned');
+
   for (const [text, expected] of [[' Paris', true], ['42', true], ['\n\n', false], ['<|endoftext|>', false], ['\uFFFD', false], [')?', false], ['ça', true]]) {
     check(subtitles.wordLike(text) === expected, `wordLike(${JSON.stringify(text)}) is not ${expected}`);
   }

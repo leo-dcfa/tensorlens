@@ -463,10 +463,11 @@ scenes.model3d = async (browser) => {
   await recording.finish(1200);
 };
 
-// Subtitles: the words each layer wrote into a token's stream, appearing as the tokens pass.
+// Subtitles: the words each layer wrote into a token's stream, appearing as the tokens pass, then every layer
+// of one token.
 scenes.subtitles = async (browser) => {
-  // A narrower page than the other recordings, shown at its own size: the words are the picture.
-  const width = 1000;
+  // A narrower page than the other recordings, so that the words stay readable at the size of the GIF.
+  const width = 1280;
   await browser.send('Emulation.setDeviceMetricsOverride', { width, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
   // The first request that reads the writes measures every sublayer's usual write, which takes seconds.
   await fetch(URL_BASE + '/v1/completions', {
@@ -478,11 +479,11 @@ scenes.subtitles = async (browser) => {
   await browser.run(`fetch('/lens/interventions', { method: 'DELETE' })`);
   await browser.run(`document.getElementById('flow-wrap').style.minHeight = ''`);
   await browser.run(hide('main > :not(:first-child):not(#subtitles-panel)', true));
-  // Room for every row from the first frame, so the recorded region never changes size.
+  // Room for every row and every layer from the first frame, so the recorded region never changes size.
   await browser.run(`(() => {
-    const list = document.getElementById('subtitles-list');
-    list.style.minHeight = '372px';
-    list.style.maxHeight = 'none';
+    document.getElementById('subtitles-body').style.minHeight = '880px';
+    document.getElementById('subtitles-list').style.maxHeight = 'none';
+    document.getElementById('subtitles-dig').style.maxHeight = 'none';
   })()`);
   await browser.run(set('max-tokens', '6'));
   await browser.run(set('prompt', ''));
@@ -494,22 +495,28 @@ scenes.subtitles = async (browser) => {
   await typeInto(browser, 'prompt', 'The Louvre is in the city of');
   await sleep(300);
   await generate(browser);
-  await sleep(3200);
-  await recording.caption('Click a word: that token is pinned at the layer that wrote it, and the line on top shows its words.');
-  /** Click the word starting with `text` on the row of token `row`. */
-  const word = (row, text) => browser.run(`(() => {
-    const chips = [...document.querySelectorAll('#subtitles-list .sub-row')[${row}].querySelectorAll('button.sub-word')];
-    (chips.find((chip) => chip.textContent.trim().startsWith(${JSON.stringify(text)})) || chips[0]).click();
+  await sleep(3000);
+  await recording.caption('Click a token to dig: every layer of it opens beside the rows, with all the words each write raised.');
+  /** Click the token of row `row`. */
+  const token = (row) => browser.run(
+    `document.querySelectorAll('#subtitles-list .sub-row')[${row}].querySelector('.sub-token').click()`,
+  );
+  /** In the layers of the open token, click the word starting with `text` at `layer`. */
+  const layerWord = (layer, text) => browser.run(`(() => {
+    const line = [...document.querySelectorAll('#subtitles-dig .dig-row')]
+      .find((row) => row.querySelector('.dig-layer')?.textContent === ${JSON.stringify(String(layer))});
+    const chips = [...line.querySelectorAll('button.sub-word')];
+    (chips.find((chip) => chip.textContent.replace(/^·/, '').startsWith(${JSON.stringify(text)})) || line.querySelector('.dig-layer')).click();
   })()`);
-  await word(2, 'museum');
-  await sleep(2600);
   // " is": " Paris" is written here, by attention in layer 19, before the model has said it.
-  await word(3, 'Paris');
-  await sleep(3200);
-  await recording.caption('Fewer words per token: only the two writes that stand out most.');
-  await browser.run(set('subtitles-count', '2'));
-  await sleep(3600);
-  await recording.finish(width);
+  await token(3);
+  await sleep(4200);
+  await recording.caption('A word pins its layer. Another token then shows the same layer of its own.');
+  await layerWord(19, 'Paris');
+  await sleep(2800);
+  await token(7);
+  await sleep(4000);
+  await recording.finish(1000);
   await browser.send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
 };
 

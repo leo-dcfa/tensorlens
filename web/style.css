@@ -2565,3 +2565,127 @@ button.sub-word.large small {
 .sub-legend i.named {
   border-color: var(--gold);
 }
+
+/* Every layer of the pinned token, beside the rows once a click has opened it. */
+.sub-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.sub-body.dig {
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+}
+
+.sub-body.dig .subtitles,
+.sub-dig {
+  max-height: 700px;
+}
+
+@media (max-width: 1100px) {
+  .sub-body.dig {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sub-dig {
+  position: relative;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #0a0f18;
+}
+
+.dig-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: #0d1420;
+  font-size: 12px;
+}
+
+.dig-head .sub-token {
+  font: 500 15px var(--mono);
+  color: var(--teal);
+  white-space: pre;
+}
+
+.dig-head .muted {
+  flex: 1;
+  min-width: 0;
+}
+
+button.dig-close {
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+button.dig-close:hover {
+  color: var(--text);
+}
+
+.dig-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  padding: 3px 10px 3px 6px;
+  border-left: 2px solid transparent;
+}
+
+.dig-rows.one .dig-row {
+  grid-template-columns: 38px minmax(0, 1fr);
+}
+
+.dig-row + .dig-row {
+  border-top: 1px solid #141c28;
+}
+
+.dig-row.on {
+  border-left-color: var(--teal);
+  background: #0f1d24;
+}
+
+.dig-row.names {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.dig-row.names .attn {
+  color: var(--sky);
+}
+
+.dig-row.names .mlp {
+  color: var(--violet);
+}
+
+button.dig-layer {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: right;
+  font: 11.5px var(--mono);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+button.dig-layer:hover,
+.dig-row.on button.dig-layer {
+  color: var(--text);
+}
+
+button.sub-word.kept {
+  background: #1d2a3d;
+  font-weight: 700;
+}

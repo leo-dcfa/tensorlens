@@ -1,8 +1,8 @@
 // TensorLens dashboard, the subtitles: the residual stream of every token read as the words its layers wrote
 // into it. The engine sends, for each layer visit, the tokens that what attention and the MLP added raise most
 // (the write lens); this panel keeps the few writes of each token that stand out most and shows them as words,
-// row by row as the tokens arrive. Plain JavaScript like app.js, which this file leans on through
-// window.tensorlens.
+// row by row as the tokens arrive. A click on a token opens every layer of it beside the rows: all the tokens
+// each of its writes raised. Plain JavaScript like app.js, which this file leans on through window.tensorlens.
 
 (function () {
   'use strict';
@@ -19,12 +19,18 @@
     words: document.getElementById('subtitles-words'),
     now: document.getElementById('subtitles-now'),
     list: document.getElementById('subtitles-list'),
+    body: document.getElementById('subtitles-body'),
+    dig: document.getElementById('subtitles-dig'),
   };
 
   const PARTS = [
     { key: 'attn', field: 'attn_writes', name: 'attention' },
     { key: 'mlp', field: 'mlp_writes', name: 'MLP' },
   ];
+
+  /// Tokens of one write shown in the layers of a token: the strongest, and the token that came next if the
+  /// write raised it less than those.
+  const LAYER_WORDS = 4;
 
   const T = {
     /// While a request runs the line at the top follows the newest token.
@@ -33,6 +39,8 @@
     rows: [],
     /// The largest standout shown in this request: the brightest word.
     peak: 1,
+    /// Whether every layer of the pinned token is shown beside the rows: a click in this panel opens it.
+    dig: false,
   };
 
   function node(tag, className, text) {
@@ -63,8 +71,12 @@
   /// The writes of one token worth showing: for every layer visit and sublayer the token it raised most (the
   /// first word-like one with `wordsOnly`), the `count` that stand out most, in the order they were made. The
   /// same word written by several layers is one entry, at the layer where it stood out most.
+  ///
+  /// `next` is the id of the token that came next. The write that raised it most is one more entry (`next:
+  /// true`) when none of the others is that token, whatever its rank in that write and word or not: where
+  /// the answer was written is what a reader looks for first.
   function pick(column, options) {
-    const settings = Object.assign({ count: 4, part: 'both', wordsOnly: true }, options || {});
+    const settings = Object.assign({ count: 4, part: 'both', wordsOnly: true, next: null }, options || {});
     const found = [];
     const visits = (column && column.visits) || [];
     for (let visit = 0; visit < visits.length; visit += 1) {
@@ -106,6 +118,36 @@
       byWord.set(key, write);
       kept.push(write);
     }
+    if (settings.next !== null && settings.next !== undefined && !kept.some(function (write) {
+      return write.token.id === settings.next;
+    })) {
+      let best = null;
+      const at = [];
+      for (let visit = 0; visit < visits.length; visit += 1) {
+        for (const part of PARTS) {
+          if (settings.part !== 'both' && settings.part !== part.key) continue;
+          const written = visits[visit][part.field] || [];
+          for (const entry of written) {
+            if (!entry || !entry.token || entry.token.id !== settings.next) continue;
+            if (at.indexOf(visit) < 0) at.push(visit);
+            if (best && best.standout >= entry.standout) continue;
+            best = {
+              visit: visit,
+              part: part.key,
+              token: entry.token,
+              logit: entry.logit,
+              standout: entry.standout,
+              written: written,
+              next: true,
+            };
+          }
+        }
+      }
+      if (best) {
+        best.visits = at;
+        kept.push(best);
+      }
+    }
     for (const write of kept) {
       write.visits.sort(function (a, b) {
         return a - b;
@@ -115,6 +157,27 @@
       return a.visit - b.visit || (a.part === b.part ? 0 : a.part === 'attn' ? -1 : 1);
     });
     return kept;
+  }
+
+  /// Every layer of one token: for each layer visit, the tokens its attention and its MLP raised most, as the
+  /// engine sent them, strongest first. `wordsOnly` leaves out the ones that are no word, `part` one sublayer.
+  function layers(column, options) {
+    const settings = Object.assign({ part: 'both', wordsOnly: true }, options || {});
+    const visits = (column && column.visits) || [];
+    const out = [];
+    for (let visit = 0; visit < visits.length; visit += 1) {
+      const row = { visit: visit, attn: [], mlp: [] };
+      for (const part of PARTS) {
+        if (settings.part !== 'both' && settings.part !== part.key) continue;
+        for (const entry of visits[visit][part.field] || []) {
+          if (!entry || !entry.token) continue;
+          if (settings.wordsOnly && !wordLike(entry.token.text)) continue;
+          row[part.key].push(entry);
+        }
+      }
+      out.push(row);
+    }
+    return out;
   }
 
   /// Off: the next request does not ask for the write lens. What the last one sent is still shown.
@@ -128,6 +191,11 @@
       part: el.part.value || 'both',
       wordsOnly: !!el.words.checked,
     };
+  }
+
+  /// The words of one token's row: what `pick` keeps, with the token that came next looked for.
+  function picked(column) {
+    return pick(column, Object.assign(options(), { next: app.chosenTokenId(column.position) }));
   }
 
   function layerOf(column, visit) {
@@ -167,8 +235,15 @@
         .join(', '));
     }
     if (write.token.id === app.chosenTokenId(column.position)) lines.push('this is the token that came next');
-    lines.push('click to pin this token at this layer');
+    lines.push('click to pin this token at this layer, and to see every layer of it');
     return lines.join('\n');
+  }
+
+  /// Pin a cell from this panel, which also opens every layer of its token.
+  function choose(position, visit) {
+    T.dig = true;
+    app.selectCell(position, visit);
+    renderDig();
   }
 
   function wordChip(column, write, large) {
@@ -181,9 +256,110 @@
     chip.title = describe(column, write);
     chip.addEventListener('click', function (event) {
       if (event && event.stopPropagation) event.stopPropagation();
-      app.selectCell(column.position, write.visit);
+      choose(column.position, write.visit);
     });
     return chip;
+  }
+
+  /// One token of one write, in the layers of a token. `kept` is the word the token's row shows for it.
+  function layerChip(column, visit, part, entry, kept) {
+    const chip = node('button', 'sub-word ' + part + (kept ? ' kept' : ''));
+    chip.type = 'button';
+    if (entry.token.id === app.chosenTokenId(column.position)) chip.className += ' named';
+    // The token as it is, with the space it starts with: " Paris" and "Paris" are two tokens of one write.
+    chip.append(node('span', null, app.displayToken(entry.token)));
+    chip.style.opacity = String(0.45 + 0.55 * Math.max(0, Math.min(1, entry.standout / (T.peak || 1))));
+    chip.title = JSON.stringify(entry.token.text) + '  +' + app.fmt(entry.logit) + ' logits · ' +
+      app.fmt(entry.standout) + '× its spread\n' +
+      (kept ? 'one of the words on the token\'s row\n' : '') +
+      (entry.token.id === app.chosenTokenId(column.position) ? 'this is the token that came next\n' : '') +
+      'click to pin layer ' + layerOf(column, visit);
+    chip.addEventListener('click', function () {
+      choose(column.position, visit);
+    });
+    return chip;
+  }
+
+  /// The token whose layers are shown: the pinned one, once a click in this panel has opened them.
+  function digPosition() {
+    if (!T.dig || !S.selected || !traced(S.columns[S.selected.position])) return null;
+    return S.selected.position;
+  }
+
+  /// Every layer of the pinned token, beside the rows: one line per layer, what attention wrote and what the
+  /// MLP wrote.
+  function renderDig() {
+    if (!el.dig || !el.body) return;
+    const position = digPosition();
+    const scrolled = el.dig.scrollTop || 0;
+    el.dig.hidden = position === null;
+    el.body.className = 'sub-body' + (position === null ? '' : ' dig');
+    el.dig.textContent = '';
+    if (position === null) return;
+    const column = S.columns[position];
+    const settings = options();
+    const parts = PARTS.filter(function (part) {
+      return settings.part === 'both' || settings.part === part.key;
+    });
+    const next = app.chosenTokenId(position);
+    const kept = picked(column).map(function (write) {
+      return write.visit + ':' + write.part;
+    });
+
+    const head = node('div', 'dig-head');
+    head.append(node('span', 'sub-token', app.displayToken(column.token)));
+    head.append(node('span', 'muted', 'every layer of this token · in bold, the words on its row'));
+    const close = node('button', 'dig-close', '×');
+    close.type = 'button';
+    close.title = 'Close';
+    close.setAttribute('aria-label', 'Close the layers of this token');
+    close.addEventListener('click', function () {
+      T.dig = false;
+      renderDig();
+    });
+    head.append(close);
+    el.dig.append(head);
+
+    const rows = node('div', 'dig-rows' + (parts.length === 1 ? ' one' : ''));
+    const names = node('div', 'dig-row names');
+    names.append(node('span', null, 'layer'));
+    for (const part of parts) names.append(node('span', part.key, part.name));
+    rows.append(names);
+    let pinned = null;
+    for (const row of layers(column, settings)) {
+      const on = S.selected.visit === row.visit;
+      const line = node('div', 'dig-row' + (on ? ' on' : ''));
+      const layer = node('button', 'dig-layer', String(layerOf(column, row.visit)));
+      layer.type = 'button';
+      layer.title = 'pin layer ' + layerOf(column, row.visit) + ' of this token';
+      layer.addEventListener('click', function () {
+        choose(position, row.visit);
+      });
+      line.append(layer);
+      for (const part of parts) {
+        const cell = node('span', 'sub-words');
+        const entries = row[part.key];
+        if (!entries.length) cell.append(node('span', 'muted', '·'));
+        entries.forEach(function (entry, index) {
+          if (index >= LAYER_WORDS && entry.token.id !== next) return;
+          const isKept = (index === 0 || entry.token.id === next) && kept.indexOf(row.visit + ':' + part.key) >= 0;
+          cell.append(layerChip(column, row.visit, part.key, entry, isKept));
+        });
+        line.append(cell);
+      }
+      rows.append(line);
+      if (on) pinned = line;
+    }
+    el.dig.append(rows);
+    // Where the reader had scrolled to, unless the pinned layer is out of sight there.
+    el.dig.scrollTop = scrolled;
+    if (pinned && typeof pinned.offsetTop === 'number' && el.dig.clientHeight) {
+      const top = pinned.offsetTop;
+      const bottom = top + pinned.offsetHeight;
+      if (top < el.dig.scrollTop + 60 || bottom > el.dig.scrollTop + el.dig.clientHeight) {
+        el.dig.scrollTop = Math.max(0, top - el.dig.clientHeight / 2);
+      }
+    }
   }
 
   function traced(column) {
@@ -206,14 +382,18 @@
   function renderRow(position) {
     const column = S.columns[position];
     if (!traced(column)) return;
-    const writes = pick(column, options());
+    const writes = picked(column);
     for (const write of writes) T.peak = Math.max(T.peak, write.standout);
     let row = T.rows[position];
     if (!row) {
       row = node('div', 'sub-row');
       row.addEventListener('click', function () {
         const last = S.columns[position];
-        if (traced(last)) app.selectCell(position, last.visits.length - 1);
+        if (!traced(last)) return;
+        // The layer that is pinned stays pinned, on this token or on another: the same layer of each can be
+        // compared. With nothing pinned, the token's last layer.
+        const end = last.visits.length - 1;
+        choose(position, S.selected ? Math.min(S.selected.visit, end) : end);
       });
       T.rows[position] = row;
       // Rows arrive in order; one that does not goes where its position belongs.
@@ -226,7 +406,7 @@
     row.className = 'sub-row' + (column.phase === 'prompt' ? ' prompt' : '') +
       (S.selected && S.selected.position === position ? ' on' : '');
     const token = node('span', 'sub-token', app.displayToken(column.token));
-    token.title = 'position ' + position + ' · ' + column.phase + '\nclick to pin this token at its last layer';
+    token.title = 'position ' + position + ' · ' + column.phase + '\nclick to see every layer of this token';
     row.append(token);
     const words = node('span', 'sub-words');
     if (!writes.length) words.append(node('span', 'muted', '·'));
@@ -249,7 +429,7 @@
     const position = nowPosition();
     if (position === null) return;
     const column = S.columns[position];
-    const writes = pick(column, options());
+    const writes = picked(column);
     for (const write of writes) T.peak = Math.max(T.peak, write.standout);
     el.now.append(node('span', 'sub-token', app.displayToken(column.token)));
     el.now.append(node('span', 'sub-arrow', '←'));
@@ -281,10 +461,11 @@
     // The brightest word first, so that every row is drawn against the same scale.
     for (const column of S.columns) {
       if (!traced(column)) continue;
-      for (const write of pick(column, options())) T.peak = Math.max(T.peak, write.standout);
+      for (const write of picked(column)) T.peak = Math.max(T.peak, write.standout);
     }
     for (let position = 0; position < S.columns.length; position += 1) renderRow(position);
     renderNow();
+    renderDig();
     renderTitle();
   }
 
@@ -317,6 +498,8 @@
       if (newest > 0) renderRow(newest - 1);
       renderRow(newest);
       renderNow();
+      // The gold edge of the pinned token's words depends on the token that has just arrived.
+      if (digPosition() === newest - 1) renderDig();
       renderTitle();
       if (T.following && T.rows[newest] && T.rows[newest].scrollIntoView && el.list.scrollHeight > el.list.clientHeight) {
         el.list.scrollTop = el.list.scrollHeight;
@@ -330,6 +513,7 @@
     if (kind === 'select') {
       markSelected();
       renderNow();
+      renderDig();
     }
   }
 
@@ -348,6 +532,6 @@
   } else {
     window.tensorlensViews = { update: update };
   }
-  window.tensorlensSubtitles = { state: T, pick: pick, wordLike: wordLike, update: update };
+  window.tensorlensSubtitles = { state: T, pick: pick, layers: layers, wordLike: wordLike, update: update };
   update('start');
 })();
