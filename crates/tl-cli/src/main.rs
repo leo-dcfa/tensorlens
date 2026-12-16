@@ -617,29 +617,54 @@ fn run_inspect(model: Option<&str>, stats: Option<&str>) -> ExitCode {
     }
 }
 
+/// The fetchable models offered without being asked for or fetched: none when downloading is forbidden.
+fn offered(offline: bool) -> &'static [&'static str] {
+    if offline {
+        &[]
+    } else {
+        &fetch::SERVE_OFFERED
+    }
+}
+
 /// The models the server offers: every `--model` given (the first is the one already loaded, under the name
-/// it reports), then the fetched models already in the cache.
+/// it reports), then the fetched models already in the cache, then GPT-2, which is fetched when first chosen.
 fn model_choices(
     given: &[String],
     loaded_name: &str,
     expert_cache_gib: Option<f64>,
     backend: &BackendArgs,
 ) -> Vec<ModelChoice> {
+    let cached = fetch::cached();
+    // A model named, not given as a folder, that is already fetched is its folder in the cache: what it takes
+    // in memory is then read from its files, and the list does not say that it is still to be downloaded.
+    let local = |spec: &str| -> String {
+        if Path::new(spec).is_dir() {
+            return spec.to_string();
+        }
+        cached
+            .iter()
+            .find(|(name, _)| *name == spec)
+            .map(|(_, folder)| folder.to_string_lossy().into_owned())
+            .unwrap_or_else(|| spec.to_string())
+    };
     let mut specs: Vec<(String, String)> = Vec::new();
     let first = given
         .first()
         .cloned()
         .unwrap_or_else(|| fetch::SERVE_DEFAULT_MODEL.to_string());
-    specs.push((loaded_name.to_string(), first));
+    specs.push((loaded_name.to_string(), local(&first)));
     for spec in given.iter().skip(1) {
         let name = Path::new(spec)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| spec.clone());
-        specs.push((name, spec.clone()));
+        specs.push((name, local(spec)));
     }
-    for (name, folder) in fetch::cached() {
+    for (name, folder) in &cached {
         specs.push((name.to_string(), folder.to_string_lossy().into_owned()));
+    }
+    for name in offered(fetch::offline()) {
+        specs.push((name.to_string(), name.to_string()));
     }
     let mut choices: Vec<ModelChoice> = Vec::new();
     for (name, spec) in specs {
@@ -748,6 +773,19 @@ mod tests {
             Some("flag".to_string())
         );
         assert_eq!(resolve_key(Some("  ".to_string()), None), None);
+    }
+
+    #[test]
+    fn gpt2_is_offered_unless_downloading_is_forbidden() {
+        assert_eq!(offered(false), ["gpt2"]);
+        assert!(offered(true).is_empty());
+        // What is offered has to be something the engine can fetch.
+        for name in offered(false) {
+            assert!(
+                fetch::known_loaded_bytes(name).is_some(),
+                "{name} is not fetchable"
+            );
+        }
     }
 
     #[test]

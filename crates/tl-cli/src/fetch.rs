@@ -26,6 +26,10 @@ pub const DEFAULT_MODEL: &str = "pythia-70m";
 /// (it gets "The capital of France is" right), small enough for a laptop's CPU (about 6 GB of memory).
 pub const SERVE_DEFAULT_MODEL: &str = "pythia-1.4b";
 
+/// The models `serve` offers in the dashboard's list whether or not they are in the cache: GPT-2 small, the
+/// model most published circuits were found in. It is fetched the first time it is chosen.
+pub const SERVE_OFFERED: [&str; 1] = ["gpt2"];
+
 struct File {
     name: &'static str,
     sha256: &'static str,
@@ -433,7 +437,7 @@ pub fn resolve_dictionary(name: &str, model_folder: &Path) -> Result<PathBuf, St
     Ok(folder)
 }
 
-fn offline() -> bool {
+pub fn offline() -> bool {
     std::env::var_os("TENSORLENS_OFFLINE").is_some_and(|value| !value.is_empty() && value != "0")
 }
 

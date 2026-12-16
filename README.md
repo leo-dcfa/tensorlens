@@ -136,7 +136,8 @@ kept in `~/.cache/tensorlens` (or `$TENSORLENS_HOME`). `TENSORLENS_OFFLINE=1` fo
 no experts, no loop and no chat format: it continues text.
 
 **[GPT-2](https://huggingface.co/openai-community/gpt2)** (OpenAI, MIT): the model most published circuits
-were found in. `--model gpt2` fetches GPT-2 small (124M parameters, 548 MB) the same way, pinned and checked;
+were found in. `--model gpt2` fetches GPT-2 small (124M parameters, 548 MB) the same way, pinned and checked,
+and so does choosing it in the dashboard, where it is always in the list;
 the larger sizes load from a folder with their files. It shares Pythia's forward pass and everything that
 comes with it. Like Pythia it has no chat format: it continues text. `--sae gpt2-res-jb-0` to
 `gpt2-res-jb-11` fetch [Joseph Bloom's sparse autoencoders](https://huggingface.co/jbloom/GPT2-Small-SAEs-Reformatted)
@@ -311,8 +312,10 @@ Inkling 2 Mini as published, checked on an Apple M5 Max (CPU only):
     example.
 - **An OpenAI-compatible endpoint** (`/v1/chat/completions`, `/v1/completions`, streaming). With
   `"lens": {"trace": true}` in the request, the response carries the trace of every token.
-- **Several models, one server.** Give `--model` more than once and the dashboard shows a model selector
-  (`GET`/`POST /lens/models`, `lens.select_model(...)` in Python). Models stay in memory while it lasts, so
+- **Several models, one server.** The dashboard's model selector (`GET`/`POST /lens/models`,
+  `lens.select_model(...)` in Python) lists every `--model` given, the models already fetched, and GPT-2
+  small, which is fetched the first time it is chosen (548 MB; not offered with `TENSORLENS_OFFLINE=1`).
+  Models stay in memory while it lasts, so
   switching back is instant; when a model that is not loaded would not fit in free memory, the least recently
   used ones are unloaded first. Main memory is measured (Linux and macOS); GPU memory is not, so a load that
   fails is retried once with every other model unloaded.
