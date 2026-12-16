@@ -120,25 +120,14 @@ class Recording {
     this.clip = await this.browser.run(`(() => {
       const a = document.querySelector(${JSON.stringify(first)}).getBoundingClientRect();
       const b = document.querySelector(${JSON.stringify(last)}).getBoundingClientRect();
-      const top = Math.floor(a.top + scrollY) - 44;
+      const top = Math.floor(a.top + scrollY) - 8;
       return { x: 0, y: top, width: ${WIDTH}, height: Math.ceil(b.bottom + scrollY) + 10 + ${extra} - top, scale: 1 };
-    })()`);
-    await this.browser.run(`(() => {
-      let bar = document.getElementById('demo-caption');
-      if (!bar) {
-        bar = document.createElement('div');
-        bar.id = 'demo-caption';
-        bar.style.cssText = 'position:absolute;left:0;width:${WIDTH}px;height:36px;line-height:36px;' +
-          'box-sizing:border-box;padding:0 16px;background:#f5c542;color:#111;z-index:1000;' +
-          'font:600 16px/36px -apple-system,Helvetica,Arial,sans-serif;';
-        document.body.append(bar);
-      }
-      bar.style.top = '${this.clip.y}px';
     })()`);
   }
 
+  /** What the recording shows from here on: printed, not drawn on the page, so a run can be followed. */
   async caption(text) {
-    await this.browser.run(`document.getElementById('demo-caption').textContent = ${JSON.stringify(text)}`);
+    console.log(`  ${this.name}: ${text}`);
   }
 
   start() {
