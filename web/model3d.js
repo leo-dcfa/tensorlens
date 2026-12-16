@@ -903,8 +903,21 @@
       canvas.width = Math.round(width * ratio);
       canvas.height = Math.round(height * ratio);
     }
+    const changed = M.width !== width || M.height !== height;
     M.width = width;
     M.height = height;
+    // The stage is as tall as the inspector beside it, which grows as it fills: a camera still where the last
+    // fit put it is fitted again, one the reader has moved is left alone.
+    if (changed && M.lay && atFit()) fitCamera(false);
+  }
+
+  /// Whether the camera is still headed where the last fit sent it.
+  function atFit() {
+    const fit = M.fit;
+    const goal = M.goal;
+    if (!fit || !goal || M.follow) return false;
+    return goal.yaw === fit.yaw && goal.pitch === fit.pitch && goal.distance === fit.distance &&
+      goal.target[0] === fit.target[0] && goal.target[1] === fit.target[1] && goal.target[2] === fit.target[2];
   }
 
   function draw(buffers) {
@@ -1590,6 +1603,7 @@
       distance = Math.max(4, Math.min(200, distance * Math.pow(scale, 0.8)));
     }
     M.goal = { yaw: YAW, pitch: PITCH, distance: distance, target: target };
+    M.fit = { yaw: YAW, pitch: PITCH, distance: distance, target: target.slice() };
     M.follow = false;
     if (!animate) {
       M.camera = { yaw: M.goal.yaw, pitch: M.goal.pitch, distance: M.goal.distance, target: M.goal.target.slice() };
