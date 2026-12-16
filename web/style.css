@@ -2529,3 +2529,35 @@ button.sub-word.large {
 button.sub-word.large small {
   font-size: 11px;
 }
+
+/* What the colours of the words mean, always in view: the two sublayers write different things. */
+.sub-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sub-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  vertical-align: -1px;
+}
+
+.sub-legend i.attn {
+  background: var(--sky);
+}
+
+.sub-legend i.mlp {
+  background: var(--violet);
+}
+
+.sub-legend i.named {
+  border-color: var(--gold);
+}

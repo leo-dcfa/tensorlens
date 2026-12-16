@@ -150,6 +150,12 @@ Click a word to pin that token at that layer everywhere else. Take the words as 
       </label>
       <label class="check"><input id="subtitles-words" type="checkbox" checked> words only</label>
     </div>
+    <div class="sub-legend">
+      <span><i class="attn"></i>attention: what this token read from the tokens before it</span>
+      <span><i class="mlp"></i>MLP: what the layer worked out from the token's own state</span>
+      <span><i class="named"></i>the token that came next</span>
+      <span class="muted">brighter stands out more · the number is the layer</span>
+    </div>
     <div id="subtitles-now" class="subtitle-now" aria-live="polite"></div>
     <div id="subtitles-list" class="subtitles" aria-label="What was written into each token's stream"></div>
   </section>

@@ -1887,10 +1887,16 @@
       chip.title = 'token ' + column.position + (column.phase === 'generated' ? ', generated' : ', prompt');
       chip.addEventListener('click', function () {
         M.following = false;
-        setCursor(column.position, -1);
-        M.playing = true;
-        M.hold = 0;
-        wake();
+        if (M.playing) {
+          // A journey that is running starts again at this token.
+          setCursor(column.position, -1);
+          M.hold = 0;
+          wake();
+          return;
+        }
+        // Paused stays paused: the same plate of the token chosen, as the arrow keys move.
+        setCursor(column.position, Math.round(M.cursor.t));
+        schedulePin(0);
       });
       el.tokens.append(chip);
       if (column.position === M.cursor.position && el.tokens.scrollWidth > el.tokens.clientWidth) {
